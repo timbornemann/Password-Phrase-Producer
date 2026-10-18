@@ -32,17 +32,6 @@
       "tags": [],
       "createdAt": 1790675770665,
       "updatedAt": 1790686993831
-    },
-    {
-      "id": "bb6ffccf-440d-4d70-8399-196fa62b00a6",
-      "projectId": "2b9b2f38-c411-40ad-a98e-4754f097634b",
-      "title": "Alternative sync variante",
-      "description": "In der app soll man auf lokale syncronisation satrten klicken, die app offnet dann eine freien port auf der lokalen ip adresse des geräts. dann erstellt das gerät ein gesammt backup der tresorte, heißt sie müssen wie bisher auch entsperrt werden. Anschließend verschlüsselt die app die daten mit der diceware wortliste indem sie 6 zulällige wörter nimt als passwort. auf eienr anderen app die im gleichen netzwerk liegt, kann man dann auf sync klicken und die ip die in der sender app angezeigt wird mit port eingeben, dann das auf der sender app angezeigt passwort, dann werdne die verschlüsselten daten von app1 sender zu app 2 enpfänger verschlüsselt übertragen. somit ist das eine aktive sync variante zwischen geräten die jedoch deutlich sicherer ist, als über groogle drive eine austausch datei zu besitzen. da die verbindung nur kurz besteht und die daten gut verschlüsslt sind.",
-      "priority": "medium",
-      "status": "idea",
-      "tags": [],
-      "createdAt": 1790675782064,
-      "updatedAt": 1790676468269
     }
   ]
 }
