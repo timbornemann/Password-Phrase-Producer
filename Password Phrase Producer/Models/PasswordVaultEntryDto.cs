@@ -23,6 +23,7 @@ public class PasswordVaultEntryDto
     public string FreeText { get; set; } = string.Empty;
 
     public DateTimeOffset ModifiedAt { get; set; }
+    public DateTimeOffset? PasswordChangedAt { get; set; }
     public bool IsDeleted { get; set; }
 
     public static PasswordVaultEntryDto FromModel(PasswordVaultEntry entry)
@@ -40,6 +41,7 @@ public class PasswordVaultEntryDto
             Notes = entry.Notes,
             FreeText = entry.FreeText,
             ModifiedAt = entry.ModifiedAt,
+            PasswordChangedAt = entry.PasswordChangedAt,
             IsDeleted = entry.IsDeleted
         };
     }
@@ -59,6 +61,7 @@ public class PasswordVaultEntryDto
             Notes = Notes,
             FreeText = FreeText,
             ModifiedAt = ModifiedAt == default ? DateTimeOffset.UtcNow : ModifiedAt,
+            PasswordChangedAt = PasswordChangedAt,
             IsDeleted = IsDeleted
         };
     }

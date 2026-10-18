@@ -81,7 +81,11 @@ public partial class VaultPage : ContentPage
         await RefreshLockoutAsync();
         _lockoutTimer = Dispatcher.CreateTimer();
         _lockoutTimer.Interval = TimeSpan.FromSeconds(1);
-        _lockoutTimer.Tick += async (_, _) => await RefreshLockoutAsync();
+        _lockoutTimer.Tick += async (_, _) =>
+        {
+            await RefreshLockoutAsync();
+            _viewModel.RefreshPasswordAgeIndicators();
+        };
         _lockoutTimer.Start();
 
         await HandlePendingVaultRequestAsync();

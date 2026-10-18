@@ -19,6 +19,8 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     private string _notes = string.Empty;
     private string _freeText = string.Empty;
     private DateTimeOffset _modifiedAt = DateTimeOffset.UtcNow;
+    private DateTimeOffset? _passwordChangedAt;
+    private bool _isDeleted;
     private bool _isPasswordVisible;
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -89,7 +91,25 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
         set => SetProperty(ref _modifiedAt, value);
     }
 
-    public bool IsDeleted { get; set; }
+    public DateTimeOffset? PasswordChangedAt
+    {
+        get => _passwordChangedAt;
+        set => SetProperty(ref _passwordChangedAt, value);
+    }
+
+    public bool IsDeleted
+    {
+        get => _isDeleted;
+        set => SetProperty(ref _isDeleted, value);
+    }
+
+    [JsonIgnore]
+    public bool IsPasswordChangeDue => PasswordAgePolicy.IsReminderDue(this, DateTimeOffset.UtcNow);
+
+    [JsonIgnore]
+    public string PasswordAgeHint => $"Passwort seit mindestens {PasswordAgePolicy.ReminderAfterDays} Tagen unverändert.";
+
+    public void RefreshPasswordAge() => OnPropertyChanged(nameof(IsPasswordChangeDue));
 
     [JsonIgnore]
     public string DisplayCategory => string.IsNullOrWhiteSpace(Category) ? "Allgemein" : Category?.Trim() ?? "Allgemein";
@@ -119,6 +139,7 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
             Notes = Notes,
             FreeText = FreeText,
             ModifiedAt = ModifiedAt,
+            PasswordChangedAt = PasswordChangedAt,
             IsDeleted = IsDeleted
         };
     }
@@ -141,6 +162,9 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
         {
             OnPropertyChanged(nameof(LocalModifiedAt));
         }
+
+        if (propertyName is nameof(ModifiedAt) or nameof(PasswordChangedAt) or nameof(Password) or nameof(IsDeleted))
+            RefreshPasswordAge();
 
         return true;
     }

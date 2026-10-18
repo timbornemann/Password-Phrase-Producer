@@ -154,6 +154,8 @@
                             IsVisible="{Binding Password, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">
                             <Label x:Name="CurrentPasswordCaption" Text="Passwort" Style="{StaticResource FieldLabelStyle}" />
                             <controls:PasswordValueView Value="{Binding Password}" />
+                            <Label x:Name="PasswordAgeNotice" Text="{Binding PasswordAgeHint}" FontSize="11"
+                                   TextColor="{StaticResource TextTertiary}" IsVisible="False" />
                         </VerticalStackLayout>
 
                         <VerticalStackLayout x:Name="PendingPasswordSection" Spacing="8" IsVisible="False">

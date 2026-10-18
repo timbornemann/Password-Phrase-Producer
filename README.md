@@ -55,6 +55,8 @@ Password Vault entries can use any generation method directly from the editor. G
 
 Update every device before sharing files written by this version. The app reads legacy snapshots and sync files, but writes password snapshot schema 2 and sync header version 2 so older versions cannot silently discard pending or previous passwords. Full backups and local transfer retain the encrypted v3 backup envelope.
 
+A small amber exclamation mark in the Password Vault overview highlights active passwords unchanged for at least 180 days. It opens the entry details and has no popup or notification. Password change dates are encrypted with the entry and preserved by sync and backups. Editing metadata or staging a password does not reset the reminder; confirming a different active password does. For older entries without a password change date, the last recorded entry edit is used as a conservative lower bound and preserved on subsequent edits.
+
 Security highlights:
 
 - **PBKDF2** with a high iteration count for master keys.

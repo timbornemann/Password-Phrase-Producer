@@ -211,7 +211,7 @@
                                 </Border.StrokeShape>
                                 <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
                                     <!-- Title Row -->
-                                    <Grid ColumnDefinitions="*,Auto" RowSpacing="0">
+                                    <Grid ColumnDefinitions="*,Auto,Auto" RowSpacing="0">
                                         <VerticalStackLayout Spacing="3">
                                             <Label
                                                 Text="{Binding Label}"
@@ -240,9 +240,29 @@
                                             </Border>
                                         </VerticalStackLayout>
 
+                                        <Grid Grid.Column="1" WidthRequest="28" HeightRequest="30" Margin="0,0,4,0"
+                                              VerticalOptions="Start" IsVisible="{Binding IsPasswordChangeDue}"
+                                              ToolTipProperties.Text="{Binding PasswordAgeHint}"
+                                              SemanticProperties.Description="{Binding PasswordAgeHint}"
+                                              SemanticProperties.Hint="Eintragsdetails öffnen">
+                                            <Grid.GestureRecognizers>
+                                                <TapGestureRecognizer Tapped="OnShowDetailTapped" CommandParameter="{Binding .}" />
+                                            </Grid.GestureRecognizers>
+                                            <Border WidthRequest="16" HeightRequest="16" Padding="0" StrokeThickness="1"
+                                                    Stroke="{StaticResource BrandWarning}" BackgroundColor="Transparent"
+                                                    HorizontalOptions="Center" VerticalOptions="Center">
+                                                <Border.StrokeShape>
+                                                    <RoundRectangle CornerRadius="8" />
+                                                </Border.StrokeShape>
+                                                <Label Text="!" FontSize="11" FontAttributes="Bold"
+                                                       TextColor="{StaticResource BrandWarning}"
+                                                       HorizontalTextAlignment="Center" VerticalTextAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+
                                         <!-- Action Buttons -->
                                         <HorizontalStackLayout
-                                            Grid.Column="1"
+                                            Grid.Column="2"
                                             Spacing="6"
                                             VerticalOptions="Start"
                                             HorizontalOptions="End">

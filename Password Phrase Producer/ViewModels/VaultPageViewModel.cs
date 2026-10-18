@@ -41,6 +41,7 @@ public class VaultPageViewModel : INotifyPropertyChanged
     private string _selectedCategory = AllCategoriesFilter;
     private readonly List<PasswordVaultEntry> _allEntries = new();
     private readonly List<string> _availableCategories = new();
+    private DateTimeOffset _nextPasswordAgeRefresh;
 
     public VaultPageViewModel(PasswordVaultService vaultService, IBiometricAuthenticationService biometricAuthenticationService,
         IUnlockAttemptGate attemptGate)
@@ -315,6 +316,14 @@ public class VaultPageViewModel : INotifyPropertyChanged
 
     public Task<IReadOnlyList<PasswordVaultEntry>> GetEntriesForSelectionAsync()
         => _vaultService.GetEntriesAsync();
+
+    public void RefreshPasswordAgeIndicators()
+    {
+        if (!_isListening || !_vaultService.IsUnlocked || !IsUnlocked || DateTimeOffset.UtcNow < _nextPasswordAgeRefresh) return;
+        _nextPasswordAgeRefresh = DateTimeOffset.UtcNow.AddMinutes(1);
+        foreach (var group in EntryGroups)
+            foreach (var entry in group) entry.RefreshPasswordAge();
+    }
 
     public async Task<PasswordVaultEntry> SaveEntryAsync(PasswordVaultEntry entry, DateTimeOffset? expectedModifiedAt,
         CancellationToken cancellationToken = default, bool confirmPasswordChange = false)

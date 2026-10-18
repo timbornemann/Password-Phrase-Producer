@@ -99,6 +99,64 @@ public sealed class PasswordChangeIntegrationTests
 {
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
+    [Fact]
+    public async Task OnlyChangingTheActivePasswordResetsItsPersistedAge()
+    {
+        using var f = await Fixture.CreateAsync();
+        var vault = await f.CreateVaultAsync("age", "master");
+        var before = DateTimeOffset.UtcNow;
+        var entry = await vault.AddOrUpdateEntryAsync(new PasswordVaultEntry { Password = "current" });
+        Assert.InRange(entry.PasswordChangedAt!.Value, before, DateTimeOffset.UtcNow);
+        var oldDate = DateTimeOffset.UtcNow.AddDays(-200);
+        entry.PasswordChangedAt = oldDate;
+        entry.ModifiedAt = entry.ModifiedAt.AddTicks(1);
+        await vault.MergeEntriesAsync([entry]);
+        var edited = entry.Clone();
+        edited.Notes = "metadata edit";
+        edited.PasswordChangedAt = DateTimeOffset.UtcNow; // An editor cannot accidentally reset the age.
+        entry = await vault.AddOrUpdateEntryAsync(edited, expectedModifiedAt: entry.ModifiedAt);
+        Assert.Equal(oldDate, entry.PasswordChangedAt);
+        Assert.True(entry.IsPasswordChangeDue);
+        entry = await vault.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "next"), expectedModifiedAt: entry.ModifiedAt);
+        Assert.Equal(oldDate, entry.PasswordChangedAt);
+        Assert.True(entry.IsPasswordChangeDue);
+        entry = await vault.ApplyPasswordChangeAsync(entry.Id, entry.ModifiedAt, PasswordChangeAction.Discard);
+        Assert.Equal(oldDate, entry.PasswordChangedAt);
+        entry = await vault.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "next"),
+            expectedModifiedAt: entry.ModifiedAt, confirmPasswordChange: true);
+        Assert.InRange(entry.PasswordChangedAt!.Value, before, DateTimeOffset.UtcNow);
+        Assert.False(entry.IsPasswordChangeDue);
+        Assert.Equal("current", entry.PreviousPassword);
+        entry = await vault.ApplyPasswordChangeAsync(entry.Id, entry.ModifiedAt, PasswordChangeAction.ClearPrevious);
+        var changedAt = entry.PasswordChangedAt;
+        vault.Lock();
+        Assert.True(await vault.UnlockWithoutSyncAsync("master"));
+        Assert.Equal(changedAt, (await vault.GetEntriesAsync()).Single().PasswordChangedAt);
+    }
+
+    [Fact]
+    public async Task LegacyAgeSurvivesMetadataEditsAndStagingUntilDetailConfirmation()
+    {
+        using var f = await Fixture.CreateAsync();
+        var vault = await f.CreateVaultAsync("legacy age", "master");
+        var legacyDate = DateTimeOffset.UtcNow.AddDays(-200);
+        var legacy = new PasswordVaultEntry { Password = "old", ModifiedAt = legacyDate };
+        await vault.MergeEntriesAsync([legacy]);
+        var entry = (await vault.GetEntriesAsync()).Single();
+        Assert.Null(entry.PasswordChangedAt);
+        Assert.True(entry.IsPasswordChangeDue);
+        entry.Notes = "edited today";
+        entry = await vault.AddOrUpdateEntryAsync(entry, expectedModifiedAt: entry.ModifiedAt);
+        Assert.Equal(legacyDate, entry.PasswordChangedAt);
+        Assert.True(entry.ModifiedAt > legacyDate);
+        Assert.True(entry.IsPasswordChangeDue);
+        entry = await vault.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "new"), expectedModifiedAt: entry.ModifiedAt);
+        Assert.Equal(legacyDate, entry.PasswordChangedAt);
+        entry = await vault.ApplyPasswordChangeAsync(entry.Id, entry.ModifiedAt, PasswordChangeAction.Confirm);
+        Assert.True(entry.PasswordChangedAt > legacyDate);
+        Assert.False(entry.IsPasswordChangeDue);
+    }
+
     [Theory]
     [InlineData("new manually entered password")]
     [InlineData("4hnbX#ssRY3dxnWM9c{mljcw<+R(SDmg")]
@@ -220,6 +278,7 @@ public sealed class PasswordChangeIntegrationTests
         remote.Clear(); await f.Sync.SyncPasswordVaultAsync(remote);
         Assert.Equal("next", remote.Single().Password);
         Assert.Equal("old", remote.Single().PreviousPassword);
+        Assert.Equal(confirmed.PasswordChangedAt, remote.Single().PasswordChangedAt);
         using var stream = await f.Files.OpenReadAsync("shared");
         var file = JsonSerializer.Deserialize<SyncModels.ExternalVaultFile>(await SyncFileReader.ReadJsonAsync(stream), Options)!;
         Assert.Equal(2, file.Header.Version); // The legacy validator accepts only 1.
@@ -300,6 +359,7 @@ public sealed class PasswordChangeIntegrationTests
             Assert.Equal("current", actual.Password);
             Assert.Equal("pending", actual.PendingPassword);
             Assert.Equal("first", actual.PreviousPassword);
+            Assert.Equal(entry.PasswordChangedAt, actual.PasswordChangedAt);
             receiver.Lock();
             Assert.False(await receiver.UnlockWithoutSyncAsync("sender master"));
         }

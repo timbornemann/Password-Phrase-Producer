@@ -656,8 +656,14 @@ public class PasswordVaultService
                     entry.Id = Guid.NewGuid();
                 }
 
-                entry.ModifiedAt = DateTimeOffset.UtcNow > (current?.ModifiedAt ?? default)
-                    ? DateTimeOffset.UtcNow : current!.ModifiedAt.AddTicks(1);
+                var now = DateTimeOffset.UtcNow;
+                // Metadata edits and pending changes must not make an old active
+                // password look new. Preserve the legacy lower bound on first edit.
+                entry.PasswordChangedAt = string.IsNullOrEmpty(entry.Password) ? null
+                    : current is null || !string.Equals(entry.Password, current.Password, StringComparison.Ordinal)
+                        ? now : PasswordAgePolicy.LastKnownChange(current) ?? now;
+                entry.ModifiedAt = now > (current?.ModifiedAt ?? default)
+                    ? now : current!.ModifiedAt.AddTicks(1);
                 entry.IsDeleted = false; // Ensure it's not marked as deleted if we update/add it
 
                 if (existingIndex >= 0)

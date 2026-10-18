@@ -78,6 +78,7 @@ public partial class VaultEntryDetailPage : ContentPage
     {
         BindingContext = _entry;
         CurrentPasswordCaption.Text = _changePassword is null ? "Passwort" : "Aktuelles Passwort";
+        PasswordAgeNotice.IsVisible = _changePassword is not null && _entry.IsPasswordChangeDue;
         PendingPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PendingPassword);
         PreviousPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PreviousPassword);
     }
