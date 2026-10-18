@@ -247,7 +247,7 @@ public partial class DataVaultPage : ContentPage
         BeginModalInteraction();
         try
         {
-            PasswordVaultEntry? result;
+            VaultEntryEditorResult? result;
             try
             {
                 result = await VaultEntryEditorPage.ShowAsync(Navigation, entry, title, _viewModel.AvailableCategories);
@@ -276,7 +276,7 @@ public partial class DataVaultPage : ContentPage
 
             try
             {
-                await _viewModel.SaveEntryAsync(result);
+                await _viewModel.SaveEntryAsync(result.Entry);
             }
             catch (Exception ex)
             {

@@ -24,6 +24,8 @@ internal static class PasswordEntrySetComparer
                 entry.Label != other.Label ||
                 entry.Username != other.Username ||
                 entry.Password != other.Password ||
+                entry.PendingPassword != other.PendingPassword ||
+                entry.PreviousPassword != other.PreviousPassword ||
                 entry.Category != other.Category ||
                 entry.Url != other.Url ||
                 entry.Notes != other.Notes ||

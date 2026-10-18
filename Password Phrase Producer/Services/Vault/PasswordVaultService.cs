@@ -9,7 +9,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
-using Microsoft.Maui.Controls;
 using Microsoft.Maui.Storage;
 using Microsoft.Maui.ApplicationModel;
 using Password_Phrase_Producer.Models;
@@ -35,7 +34,7 @@ public class PasswordVaultService
     private const int SaltSizeBytes = 16;
     private const int Pbkdf2Iterations = 600_000;
     private const int LegacyPbkdf2Iterations = 200_000;
-    private const int VaultFileFormatVersion = 1;
+    private const int VaultFileFormatVersion = 2;
 
     private const string LastEntryCountStorageKey = "PasswordVaultLastEntryCount";
 
@@ -593,34 +592,72 @@ public class PasswordVaultService
         }
     }
 
-    public async Task AddOrUpdateEntryAsync(PasswordVaultEntry entry, CancellationToken cancellationToken = default)
+    public Task<PasswordVaultEntry> AddOrUpdateEntryAsync(PasswordVaultEntry entry, CancellationToken cancellationToken = default,
+        DateTimeOffset? expectedModifiedAt = null, bool confirmPasswordChange = false)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return MutateEntryAsync(entry.Id, expectedModifiedAt, current =>
+        {
+            // The editor can explicitly confirm a change while saving. Validate the original
+            // passwords first, then promote under the same revision check and persistence lock.
+            if (current is not null && ((!string.IsNullOrEmpty(current.Password) && entry.Password != current.Password) || entry.PreviousPassword != current.PreviousPassword))
+                throw new InvalidOperationException("Bitte übernimm das neue Passwort mit der Bestätigung des Passwortwechsels.");
+            return confirmPasswordChange
+                ? PasswordChangeWorkflow.Apply(entry, PasswordChangeAction.Confirm)
+                : entry.Clone();
+        }, cancellationToken);
+    }
+
+    public Task<PasswordVaultEntry> ApplyPasswordChangeAsync(Guid id, DateTimeOffset expectedModifiedAt,
+        PasswordChangeAction action, CancellationToken cancellationToken = default)
+        => MutateEntryAsync(id, expectedModifiedAt, current =>
+            PasswordChangeWorkflow.Apply(current ?? throw new VaultEntryConflictException(), action), cancellationToken);
+
+    private async Task<PasswordVaultEntry> MutateEntryAsync(Guid id, DateTimeOffset? expectedModifiedAt,
+        Func<PasswordVaultEntry?, PasswordVaultEntry> mutate, CancellationToken cancellationToken)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
-            ArgumentNullException.ThrowIfNull(entry);
             EnsureUnlocked();
 
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
                 var isSyncConfigured = await _syncService.IsConfiguredAsync().ConfigureAwait(false);
                 var isReadOnlySync = isSyncConfigured && await IsReadOnlySyncAsync().ConfigureAwait(false);
-
-                if (isReadOnlySync)
+                // Read the latest remote revision before checking the editor's snapshot.
+                if (isSyncConfigured)
                 {
-                    await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    existingIndex = entries.FindIndex(e => e.Id == entry.Id);
+                    try
+                    {
+                        await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException)
+                    {
+                        // Offline edits remain possible; the encrypted local snapshot is authoritative until sync resumes.
+                    }
                 }
-
+                var existingIndex = entries.FindIndex(e => e.Id == id);
+                var current = existingIndex >= 0 ? entries[existingIndex] : null;
+                try { PasswordChangeWorkflow.RequireRevision(current, expectedModifiedAt); }
+                catch (VaultEntryConflictException)
+                {
+                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                    MessagingCenter.Send(this, VaultMessages.EntriesChanged);
+                    throw;
+                }
+                EnsureUnlocked();
+                var entry = mutate(current);
                 if (entry.Id == Guid.Empty)
                 {
                     entry.Id = Guid.NewGuid();
                 }
 
-                entry.ModifiedAt = DateTimeOffset.UtcNow;
+                entry.ModifiedAt = DateTimeOffset.UtcNow > (current?.ModifiedAt ?? default)
+                    ? DateTimeOffset.UtcNow : current!.ModifiedAt.AddTicks(1);
                 entry.IsDeleted = false; // Ensure it's not marked as deleted if we update/add it
 
                 if (existingIndex >= 0)
@@ -632,16 +669,16 @@ public class PasswordVaultService
                     entries.Add(entry.Clone());
                 }
 
-                if (isSyncConfigured)
+                // Persist before attempting network I/O so a saved pending password survives interruption.
+                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                if (isSyncConfigured && !isReadOnlySync)
                 {
                     try
                     {
-                        if (!isReadOnlySync)
-                        {
-                            await _syncService.SyncPasswordVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                        }
+                        await _syncService.SyncPasswordVaultAsync(entries, cancellationToken).ConfigureAwait(false);
                         Preferences.Set("PasswordVaultLastSync", DateTime.Now);
                     }
+                    catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
                     {
                         if (!isReadOnlySync)
@@ -656,13 +693,17 @@ public class PasswordVaultService
                 }
 
                 await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                var saved = entries.FirstOrDefault(e => e.Id == entry.Id && !e.IsDeleted);
+                MessagingCenter.Send(this, VaultMessages.EntriesChanged);
+                if (saved is null || saved.ModifiedAt != entry.ModifiedAt)
+                    throw new VaultEntryConflictException();
+                return saved.Clone();
             }
             finally
             {
                 _syncLock.Release();
             }
 
-            MessagingCenter.Send(this, VaultMessages.EntriesChanged);
         }
         catch
         {
@@ -854,7 +895,7 @@ public class PasswordVaultService
                     ExportedAt = DateTimeOffset.UtcNow
                 };
 
-                var plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
+                var plainBytes = PasswordVaultSnapshotCodec.Write(snapshot, _jsonOptions);
 
                 try
                 {
@@ -929,7 +970,7 @@ public class PasswordVaultService
 
             try
             {
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(plainBytes, _jsonOptions)
+                var snapshot = PasswordVaultSnapshotCodec.Read(plainBytes, _jsonOptions)
                               ?? throw new InvalidOperationException("Ungültiges Snapshot-Format.");
 
                 if (snapshot.Entries is null)
@@ -983,7 +1024,7 @@ public class PasswordVaultService
                 throw new InvalidDataException("Die Tresor-Datei enthält keinen gültigen Snapshot.");
             }
 
-            var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions);
+            var snapshot = PasswordVaultSnapshotCodec.Read(decryptedBytes, _jsonOptions);
 
             if (snapshot?.Entries is null)
             {
@@ -1022,7 +1063,7 @@ public class PasswordVaultService
             ExportedAt = DateTimeOffset.UtcNow
         };
 
-        var plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
+        var plainBytes = PasswordVaultSnapshotCodec.Write(snapshot, _jsonOptions);
         try
         {
             var encrypted = encryptionKeyOverride is null
@@ -1107,6 +1148,8 @@ public class PasswordVaultService
                 var dto = JsonSerializer.Deserialize<EncryptedVaultFileDto>(json, _jsonOptions);
                 if (dto is not null && !string.IsNullOrWhiteSpace(dto.CipherText))
                 {
+                    if (dto.Version is not (1 or 2))
+                        throw new InvalidDataException("Dieser Passwort-Tresor benötigt eine neuere App-Version.");
                     var cipher = Convert.FromBase64String(dto.CipherText);
                     return new VaultFileContent(cipher, dto.PasswordSalt, dto.PasswordVerifier, dto.Pbkdf2Iterations, rawContent);
                 }
@@ -1171,7 +1214,7 @@ public class PasswordVaultService
                 return 0;
             }
 
-            var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decrypted, _jsonOptions);
+            var snapshot = PasswordVaultSnapshotCodec.Read(decrypted, _jsonOptions);
             var count = snapshot?.Entries?.Count ?? 0;
             UpdateStoredEntryCount(count);
             return count;
@@ -1445,7 +1488,7 @@ public class PasswordVaultService
                     throw new InvalidOperationException("Entschlüsselung fehlgeschlagen. Möglicherweise unterschiedliche Passwörter.");
                 }
 
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions);
+                var snapshot = PasswordVaultSnapshotCodec.Read(decryptedBytes, _jsonOptions);
                 if (snapshot?.Entries is null)
                 {
                     return;

@@ -10,6 +10,10 @@ public class PasswordVaultEntryDto
 
     public string Password { get; set; } = string.Empty;
 
+    public string PendingPassword { get; set; } = string.Empty;
+
+    public string PreviousPassword { get; set; } = string.Empty;
+
     public string Category { get; set; } = string.Empty;
 
     public string Url { get; set; } = string.Empty;
@@ -29,6 +33,8 @@ public class PasswordVaultEntryDto
             Label = entry.Label,
             Username = entry.Username,
             Password = entry.Password,
+            PendingPassword = entry.PendingPassword,
+            PreviousPassword = entry.PreviousPassword,
             Category = entry.Category,
             Url = entry.Url,
             Notes = entry.Notes,
@@ -45,7 +51,9 @@ public class PasswordVaultEntryDto
             Id = Id == Guid.Empty ? Guid.NewGuid() : Id,
             Label = Label,
             Username = Username,
-            Password = Password,
+            Password = Password ?? string.Empty,
+            PendingPassword = PendingPassword ?? string.Empty,
+            PreviousPassword = PreviousPassword ?? string.Empty,
             Category = Category,
             Url = Url,
             Notes = Notes,

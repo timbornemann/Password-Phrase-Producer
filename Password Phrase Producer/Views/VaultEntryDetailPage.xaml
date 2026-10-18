@@ -4,6 +4,7 @@
     x:Name="DetailPage"
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
     Shell.NavBarIsVisible="False">
     <ContentPage.Resources>
         <ResourceDictionary>
@@ -149,71 +150,30 @@
                             </Grid>
                         </VerticalStackLayout>
                         
-                        <!-- Password -->
-                        <VerticalStackLayout Spacing="4"
+                        <VerticalStackLayout Spacing="6"
                             IsVisible="{Binding Password, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">
-                            <Label Text="Passwort" Style="{StaticResource FieldLabelStyle}" />
-                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                                <Border
-                                    BackgroundColor="{StaticResource BackgroundInput}"
-                                    StrokeThickness="0"
-                                    Padding="12,10"
-                                    VerticalOptions="Center">
-                                    <Border.StrokeShape>
-                                        <RoundRectangle CornerRadius="4" />
-                                    </Border.StrokeShape>
-                                    <Label 
-                                        x:Name="PasswordLabel"
-                                        Text=""
-                                        FontSize="14"
-                                        FontFamily="Consolas"
-                                        TextColor="{StaticResource TextSecondary}"
-                                        LineBreakMode="CharacterWrap" />
-                                </Border>
-                                <Border
-                                    Grid.Column="1"
-                                    WidthRequest="40"
-                                    HeightRequest="40"
-                                    BackgroundColor="{StaticResource BorderDefault}"
-                                    StrokeThickness="0"
-                                    VerticalOptions="Start">
-                                    <Border.StrokeShape>
-                                        <RoundRectangle CornerRadius="3" />
-                                    </Border.StrokeShape>
-                                    <Border.GestureRecognizers>
-                                        <TapGestureRecognizer Tapped="OnTogglePasswordTapped" />
-                                    </Border.GestureRecognizers>
-                                    <Image
-                                        x:Name="TogglePasswordIcon"
-                                        Source="eye.png"
-                                        WidthRequest="14"
-                                        HeightRequest="14"
-                                        HorizontalOptions="Center"
-                                        VerticalOptions="Center" />
-                                </Border>
-                                <Border
-                                    Grid.Column="2"
-                                    WidthRequest="40"
-                                    HeightRequest="40"
-                                    BackgroundColor="{StaticResource BorderDefault}"
-                                    StrokeThickness="0"
-                                    VerticalOptions="Start">
-                                    <Border.StrokeShape>
-                                        <RoundRectangle CornerRadius="3" />
-                                    </Border.StrokeShape>
-                                    <Border.GestureRecognizers>
-                                        <TapGestureRecognizer Tapped="OnCopyPasswordTapped" />
-                                    </Border.GestureRecognizers>
-                                    <Image
-                                        Source="copy.png"
-                                        WidthRequest="15"
-                                        HeightRequest="15"
-                                        HorizontalOptions="Center"
-                                        VerticalOptions="Center" />
-                                </Border>
+                            <Label x:Name="CurrentPasswordCaption" Text="Passwort" Style="{StaticResource FieldLabelStyle}" />
+                            <controls:PasswordValueView Value="{Binding Password}" />
+                        </VerticalStackLayout>
+
+                        <VerticalStackLayout x:Name="PendingPasswordSection" Spacing="8" IsVisible="False">
+                            <Label Text="Neues Passwort · vorgemerkt" Style="{StaticResource FieldLabelStyle}" />
+                            <controls:PasswordValueView Value="{Binding PendingPassword}" />
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                                <Button Text="Wechsel bestätigen" Style="{StaticResource PrimaryButtonStyle}"
+                                        Clicked="OnConfirmPasswordClicked" />
+                                <Button Grid.Column="1" Text="Verwerfen" Style="{StaticResource SecondaryButtonStyle}"
+                                        Clicked="OnDiscardPasswordClicked" />
                             </Grid>
                         </VerticalStackLayout>
-                        
+
+                        <VerticalStackLayout x:Name="PreviousPasswordSection" Spacing="8" IsVisible="False">
+                            <Label Text="Vorheriges Passwort" Style="{StaticResource FieldLabelStyle}" />
+                            <controls:PasswordValueView Value="{Binding PreviousPassword}" />
+                            <Button Text="Vorheriges Passwort löschen" Style="{StaticResource SecondaryButtonStyle}"
+                                    Clicked="OnDeletePreviousPasswordClicked" />
+                        </VerticalStackLayout>
+
                         <!-- URL -->
                         <VerticalStackLayout Spacing="4"
                             IsVisible="{Binding Url, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">

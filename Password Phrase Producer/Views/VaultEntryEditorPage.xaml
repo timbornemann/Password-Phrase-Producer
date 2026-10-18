@@ -67,7 +67,8 @@
             VerticalOptions="Start">
             <VerticalStackLayout Spacing="3">
                 <Label
-                    Text="Passwort Tresor-Eintrag"
+                    x:Name="HeaderLabel"
+                    Text="Eintrag"
                     FontSize="20"
                     FontAttributes="Bold"
                     TextColor="White" />
@@ -143,12 +144,20 @@
                 <Label Text="Benutzername" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEntry Style="{StaticResource InputEntryStyle}" Placeholder="Login oder Nutzername" Text="{Binding Username}" />
 
-                <Label Text="Passwort" Style="{StaticResource FieldLabelStyle}" />
+                <VerticalStackLayout x:Name="CurrentPasswordSection" Spacing="6" IsVisible="False">
+                    <Label Text="Aktuelles Passwort" Style="{StaticResource FieldLabelStyle}" />
+                    <controls:PasswordValueView Value="{Binding Password}" />
+                </VerticalStackLayout>
+                <Label x:Name="PasswordInputLabel" Text="Passwort" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEntry
+                    x:Name="PasswordInput"
                     Style="{StaticResource InputEntryStyle}"
-                    Placeholder="Sicheres Passwort"
-                    Text="{Binding Password}"
+                    Placeholder="Passwort"
                     IsPassword="True" />
+                <Button x:Name="GeneratePasswordButton" Text="Passwort erstellen" IsVisible="False"
+                        Style="{StaticResource SecondaryButtonStyle}" Clicked="OnGeneratePasswordClicked" />
+                <Label x:Name="PendingPasswordHint" Text="Beim Speichern übernehmen oder vormerken. Das bisherige Passwort bleibt in den Details erhalten."
+                       FontSize="11" TextColor="{StaticResource TextTertiary}" IsVisible="False" />
 
                 <Label Text="URL" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEntry

@@ -218,6 +218,13 @@
                                                 FontSize="14"
                                                 FontAttributes="Bold"
                                                 TextColor="White" />
+                                            <Label Text="Passwortwechsel vorgemerkt · Öffnen" FontSize="11" TextColor="{StaticResource BrandAccent}"
+                                                   TextDecorations="Underline"
+                                                   IsVisible="{Binding PendingPassword, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">
+                                                <Label.GestureRecognizers>
+                                                    <TapGestureRecognizer Tapped="OnShowDetailTapped" CommandParameter="{Binding .}" />
+                                                </Label.GestureRecognizers>
+                                            </Label>
                                             <Border
                                                 Padding="6,2"
                                                 BackgroundColor="{StaticResource BorderDefault}"

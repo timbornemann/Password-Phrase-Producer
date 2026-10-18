@@ -5,6 +5,8 @@ using Microsoft.Maui.ApplicationModel.DataTransfer;
 using Microsoft.Maui.Controls;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services;
+using Password_Phrase_Producer.Services.Vault;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Password_Phrase_Producer.Views;
 
@@ -12,38 +14,47 @@ public partial class VaultEntryDetailPage : ContentPage
 {
     private readonly TaskCompletionSource<bool> _resultSource = new();
     private PasswordVaultEntry _entry;
-    private bool _isPasswordVisible;
+    private readonly Func<PasswordVaultEntry, PasswordChangeAction, Task<PasswordVaultEntry>>? _changePassword;
+    private readonly PasswordVaultService? _vault;
+    private bool _changing;
+    private bool _closed;
 
     public bool HasNotes => !string.IsNullOrWhiteSpace(_entry.Notes) || !string.IsNullOrWhiteSpace(_entry.FreeText);
 
     public bool EditRequested { get; private set; }
 
-    public VaultEntryDetailPage(PasswordVaultEntry entry)
+    public VaultEntryDetailPage(PasswordVaultEntry entry,
+        Func<PasswordVaultEntry, PasswordChangeAction, Task<PasswordVaultEntry>>? changePassword = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        _entry = entry;
+        _entry = entry.Clone();
+        _changePassword = changePassword;
+        NavigationPage.SetHasNavigationBar(this, false);
         InitializeComponent();
-        BindingContext = entry;
-        PasswordLabel.Text = new string('•', Math.Min(entry.Password?.Length ?? 0, 20));
-        TogglePasswordIcon.Source = "eyeoff.png";
+        RefreshEntry();
+        if (changePassword is not null)
+        {
+            _vault = Application.Current?.Handler?.MauiContext?.Services.GetService<PasswordVaultService>();
+            if (_vault is not null) _vault.Locked += OnVaultLocked;
+        }
     }
 
-    public static async Task<bool> ShowAsync(INavigation navigation, PasswordVaultEntry entry)
+    public static async Task<bool> ShowAsync(INavigation navigation, PasswordVaultEntry entry,
+        Func<PasswordVaultEntry, PasswordChangeAction, Task<PasswordVaultEntry>>? changePassword = null)
     {
         ArgumentNullException.ThrowIfNull(navigation);
         ArgumentNullException.ThrowIfNull(entry);
 
-        var page = new VaultEntryDetailPage(entry);
-        await navigation.PushModalAsync(page);
-
-        await page._resultSource.Task;
-
-        if (navigation.ModalStack.Contains(page))
+        var page = new VaultEntryDetailPage(entry, changePassword);
+        var host = new NavigationPage(page);
+        try
         {
-            await navigation.PopModalAsync();
+            await navigation.PushModalAsync(host);
+            await page._resultSource.Task;
+            if (navigation.ModalStack.LastOrDefault() == host) await navigation.PopModalAsync();
+            return page.EditRequested;
         }
-
-        return page.EditRequested;
+        finally { page.ClearSensitiveState(); }
     }
 
     private void OnCloseTapped(object? sender, TappedEventArgs e)
@@ -58,24 +69,46 @@ public partial class VaultEntryDetailPage : ContentPage
 
     private void OnEditTapped(object? sender, TappedEventArgs e)
     {
+        if (_changing || _closed) return;
         EditRequested = true;
         _resultSource.TrySetResult(true);
     }
 
-    private void OnTogglePasswordTapped(object? sender, TappedEventArgs e)
+    private void RefreshEntry()
     {
-        _isPasswordVisible = !_isPasswordVisible;
+        BindingContext = _entry;
+        CurrentPasswordCaption.Text = _changePassword is null ? "Passwort" : "Aktuelles Passwort";
+        PendingPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PendingPassword);
+        PreviousPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PreviousPassword);
+    }
 
-        if (_isPasswordVisible)
+    private async void OnConfirmPasswordClicked(object? sender, EventArgs e)
+        => await ChangePasswordAsync(PasswordChangeAction.Confirm, "Passwortwechsel bestätigen", "Hast du das neue Passwort beim jeweiligen Dienst erfolgreich eingerichtet?", "Wechsel bestätigen");
+
+    private async void OnDiscardPasswordClicked(object? sender, EventArgs e)
+        => await ChangePasswordAsync(PasswordChangeAction.Discard, "Neues Passwort verwerfen", "Das vorgemerkte Passwort wird entfernt. Das aktuelle Passwort bleibt erhalten.", "Verwerfen");
+
+    private async void OnDeletePreviousPasswordClicked(object? sender, EventArgs e)
+        => await ChangePasswordAsync(PasswordChangeAction.ClearPrevious, "Vorheriges Passwort löschen", "Das vorherige Passwort wird aus diesem Eintrag entfernt.", "Löschen");
+
+    private async Task ChangePasswordAsync(PasswordChangeAction action, string title, string message, string accept)
+    {
+        if (_changing || _closed || _changePassword is null || _vault?.IsUnlocked != true) return;
+        _changing = true;
+        try
         {
-            PasswordLabel.Text = _entry.Password;
-            TogglePasswordIcon.Source = "eye.png";
+            if (!await DisplayAlert(title, message, accept, "Abbrechen") || _closed || !_vault.IsUnlocked) return;
+            var updated = await _changePassword(_entry.Clone(), action);
+            if (_closed || !_vault.IsUnlocked) return;
+            _entry = updated;
+            RefreshEntry();
         }
-        else
+        catch (Exception ex)
         {
-            PasswordLabel.Text = new string('•', Math.Min(_entry.Password?.Length ?? 0, 20));
-            TogglePasswordIcon.Source = "eyeoff.png";
+            if (!_closed) await DisplayAlert("Passwortwechsel", ex.Message, "OK");
+            if (ex is VaultEntryConflictException) _resultSource.TrySetResult(false);
         }
+        finally { _changing = false; }
     }
 
     private async void OnCopyUsernameTapped(object? sender, TappedEventArgs e)
@@ -103,33 +136,6 @@ public partial class VaultEntryDetailPage : ContentPage
 
         await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(_entry.Username);
         await ToastService.ShowCopiedAsync("Benutzername");
-    }
-
-    private async void OnCopyPasswordTapped(object? sender, TappedEventArgs e)
-    {
-        if (string.IsNullOrEmpty(_entry.Password))
-        {
-            return;
-        }
-
-        // Visual feedback - find the Border element
-        Border? border = null;
-        if (sender is TapGestureRecognizer tapRecognizer && tapRecognizer.Parent is Border b)
-        {
-            border = b;
-        }
-        else if (sender is Border borderDirect)
-        {
-            border = borderDirect;
-        }
-
-        if (border is not null)
-        {
-            await AnimateCopyButton(border);
-        }
-
-        await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(_entry.Password);
-        await ToastService.ShowCopiedAsync("Passwort");
     }
 
     private static async Task AnimateCopyButton(Border border)
@@ -215,6 +221,19 @@ public partial class VaultEntryDetailPage : ContentPage
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
+        ClearSensitiveState();
+    }
+
+    private void OnVaultLocked(object? sender, EventArgs e)
+    {
+        if (MainThread.IsMainThread) ClearSensitiveState();
+        else Dispatcher.Dispatch(ClearSensitiveState);
+    }
+
+    private void ClearSensitiveState()
+    {
+        _closed = true;
+        if (_vault is not null) _vault.Locked -= OnVaultLocked;
         _resultSource.TrySetResult(false);
         BindingContext = null;
         SensitivePageTextClearer.Clear(Content);

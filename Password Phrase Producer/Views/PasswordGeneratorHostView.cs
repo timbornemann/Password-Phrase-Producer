@@ -15,11 +15,14 @@ public class PasswordGeneratorHostView : ContentView
     private readonly Button _addToVaultButton;
     private readonly IPasswordResultProvider? _resultProvider;
     private PasswordVaultService? _vaultService;
+    private readonly Func<string, Task>? _usePassword;
+    private bool _usingPassword;
 
-    public PasswordGeneratorHostView(View content)
+    public PasswordGeneratorHostView(View content, Func<string, Task>? usePassword = null)
     {
         ArgumentNullException.ThrowIfNull(content);
 
+        _usePassword = usePassword;
         _resultProvider = content as IPasswordResultProvider ?? FindResultProvider(content);
         _vaultService = ResolveVaultService();
 
@@ -74,7 +77,7 @@ public class PasswordGeneratorHostView : ContentView
     {
         var button = new Button
         {
-            Text = "Zum Passwort Tresor hinzufügen",
+            Text = _usePassword is null ? "Im Tresor verwenden" : "Passwort übernehmen",
             HorizontalOptions = LayoutOptions.Fill,
             IsEnabled = false
         };
@@ -108,143 +111,44 @@ public class PasswordGeneratorHostView : ContentView
     private void UpdateButtonState()
     {
         var hasPassword = !string.IsNullOrWhiteSpace(_resultProvider?.LastGeneratedPassword);
-        var canUseVault = GetVaultService() is not null;
-        _addToVaultButton.IsEnabled = hasPassword && canUseVault;
+        var canUseVault = _usePassword is not null || GetVaultService() is not null;
+        _addToVaultButton.IsEnabled = !_usingPassword && hasPassword && canUseVault;
     }
 
     private async void OnAddToVaultClicked(object? sender, EventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_resultProvider?.LastGeneratedPassword))
-        {
-            return;
-        }
-
-        var vaultService = GetVaultService();
-
-        if (vaultService is null)
-        {
-            await ShowAlert("Passwort Tresor nicht verfügbar", "Der Passwort Tresor-Dienst konnte nicht geladen werden.");
-            return;
-        }
-
-        var password = _resultProvider.LastGeneratedPassword!;
-
-        if (!await vaultService.HasMasterPasswordAsync())
-        {
-            await PromptToCreateVault();
-            return;
-        }
-
-        if (!vaultService.IsUnlocked)
-        {
-            var pendingRequest = VaultNavigationCoordinator.SetPendingPassword(password);
-
-            var shell = Shell.Current;
-            if (shell is null)
-            {
-                VaultNavigationCoordinator.ClearPendingRequest(pendingRequest.Id);
-                await ShowAlert("Navigation nicht verfügbar", "Der Passwort Tresor konnte nicht geöffnet werden.");
-                return;
-            }
-
-            try
-            {
-                await shell.GoToAsync("//vault");
-            }
-            catch (Exception ex)
-            {
-                VaultNavigationCoordinator.ClearPendingRequest(pendingRequest.Id);
-                await ShowAlert("Navigation fehlgeschlagen", $"Der Passwort Tresor konnte nicht geöffnet werden: {ex.Message}");
-            }
-
-            return;
-        }
-
-        await AddPasswordToVaultAsync(password, vaultService);
-    }
-
-    private async Task AddPasswordToVaultAsync(string password, PasswordVaultService vaultService)
-    {
-        var navigation = Application.Current?.MainPage?.Navigation;
-        if (navigation is null)
-        {
-            await ShowAlert("Navigation nicht verfügbar", "Der Passwort Tresor-Editor konnte nicht geöffnet werden.");
-            return;
-        }
-
-        var entry = new PasswordVaultEntry
-        {
-            Password = password
-        };
-
-        var availableCategories = await LoadAvailableCategoriesAsync(vaultService);
-
-        var result = await VaultEntryEditorPage.ShowAsync(navigation, entry, "Passwort zum Passwort Tresor hinzufügen", availableCategories);
-
-        if (result is null)
-        {
-            return;
-        }
-
+        var password = _resultProvider?.LastGeneratedPassword;
+        if (_usingPassword || string.IsNullOrEmpty(password)) return;
+        _usingPassword = true;
+        UpdateButtonState();
         try
         {
-            await vaultService.AddOrUpdateEntryAsync(result);
+            if (_usePassword is not null)
+            {
+                await _usePassword(password);
+                return;
+            }
+            var request = VaultNavigationCoordinator.SetPendingPassword(password);
+            try
+            {
+                if (Shell.Current is null) throw new InvalidOperationException("Der Passwort-Tresor konnte nicht geöffnet werden.");
+                await Shell.Current.GoToAsync("//vault");
+            }
+            catch
+            {
+                VaultNavigationCoordinator.ClearPendingRequest(request.Id);
+                throw;
+            }
         }
         catch (Exception ex)
         {
-            await ShowAlert("Fehler", $"Der Eintrag konnte nicht gespeichert werden: {ex.Message}");
-            return;
+            if (Application.Current?.MainPage is Page page)
+                await page.DisplayAlert("Passwort übernehmen", ex.Message, "OK");
         }
-
-        await ShowAlert("Gespeichert", "Das Passwort wurde erfolgreich im Passwort Tresor abgelegt.");
-    }
-
-    private async Task PromptToCreateVault()
-    {
-        var mainPage = Application.Current?.MainPage;
-        if (mainPage is null)
+        finally
         {
-            return;
-        }
-
-        var createVault = await mainPage.DisplayAlert(
-            "Passwort Tresor benötigt",
-            "Du musst zuerst einen Passwort Tresor anlegen, bevor du Passwörter speichern kannst.",
-            "Passwort Tresor erstellen",
-            "Abbrechen");
-
-        if (createVault)
-        {
-            if (Shell.Current is not null)
-            {
-                await Shell.Current.GoToAsync("//vault");
-            }
-        }
-    }
-
-    private async Task ShowAlert(string title, string message)
-    {
-        var mainPage = Application.Current?.MainPage;
-        if (mainPage is not null)
-        {
-            await mainPage.DisplayAlert(title, message, "OK");
-        }
-    }
-
-    private async Task<string[]> LoadAvailableCategoriesAsync(PasswordVaultService vaultService)
-    {
-        try
-        {
-            var entries = await vaultService.GetEntriesAsync();
-            return entries
-                .Select(entry => entry.Category)
-                .Where(category => !string.IsNullOrWhiteSpace(category))
-                .Distinct(StringComparer.CurrentCultureIgnoreCase)
-                .ToArray();
-        }
-        catch
-        {
-            return Array.Empty<string>();
+            _usingPassword = false;
+            UpdateButtonState();
         }
     }
 

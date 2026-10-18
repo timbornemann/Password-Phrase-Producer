@@ -1023,7 +1023,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         // Check every encrypted section before changing any local vault.
         if (backup.PasswordVault is not null) BackupInput.VerifyDecryptable(backup.PasswordVault, filePassword, bytes =>
         {
-            var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(bytes, _jsonOptions);
+            var snapshot = PasswordVaultSnapshotCodec.Read(bytes, _jsonOptions);
             if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
             foreach (var entry in snapshot.Entries) _ = entry.ToModel();
         });

@@ -51,6 +51,10 @@ The app offers two separate encrypted vaults:
 - **Password Vault** – store credentials with category filtering, search, and biometric unlock.
 - **Data Vault** – store other secure items in a separate encrypted store.
 
+Password Vault entries can use any generation method directly from the editor. Generated results can also be applied to a new or existing entry using **Im Tresor verwenden**. When saving an existing entry with a new password, choose **Ja, übernehmen** if the password has already been changed at the service. This saves the editor changes and makes the new password current in one operation. Choose **Nur vormerken** to keep the current password until **Wechsel bestätigen** is selected in the detail view. The last previous password is available only in the detail view and can be removed there.
+
+Update every device before sharing files written by this version. The app reads legacy snapshots and sync files, but writes password snapshot schema 2 and sync header version 2 so older versions cannot silently discard pending or previous passwords. Full backups and local transfer retain the encrypted v3 backup envelope.
+
 Security highlights:
 
 - **PBKDF2** with a high iteration count for master keys.

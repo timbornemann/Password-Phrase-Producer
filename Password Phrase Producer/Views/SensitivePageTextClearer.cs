@@ -8,7 +8,8 @@ internal static class SensitivePageTextClearer
     {
         if (root is null) return;
 
-        if (root is InputView input) input.Text = string.Empty;
+        if (root is Controls.PasswordValueView password) password.Clear();
+        else if (root is InputView input) input.Text = string.Empty;
         else if (root is Label label) label.Text = string.Empty;
 
         foreach (var child in root.LogicalChildren.OfType<Element>())

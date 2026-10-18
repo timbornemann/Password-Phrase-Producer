@@ -20,6 +20,7 @@ internal static class SecureStorage
     }
 }
 
+[Collection("Vault storage")]
 public sealed class StorageCompatibilityTests
 {
     [Fact]

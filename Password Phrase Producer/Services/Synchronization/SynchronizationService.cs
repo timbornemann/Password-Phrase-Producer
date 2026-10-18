@@ -108,7 +108,7 @@ public class SynchronizationService : ISynchronizationService
                     key = await Task.Run(() => DeriveKey(password, salt, Iterations)).ConfigureAwait(false);
                     header = new ExternalVaultHeader
                     {
-                        Version = 1,
+                        Version = 2,
                         Salt = Convert.ToBase64String(salt),
                         Verifier = Convert.ToBase64String(CreateVerifier(key)),
                         Iterations = Iterations
@@ -638,7 +638,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header.Version != 1 || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header.Version is not (1 or 2) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }
@@ -652,6 +652,8 @@ public class SynchronizationService : ISynchronizationService
 
     private async Task WriteVaultFileAsync(string path, ExternalVaultHeader header, ExternalVaultContent content, byte[] key)
     {
+        // Old clients reject v2 before they can discard the password lifecycle fields.
+        header.Version = 2;
         var plainBytes = JsonSerializer.SerializeToUtf8Bytes(content, _jsonOptions);
         byte[] encryptedBytes;
         try { encryptedBytes = EncryptWithKey(plainBytes, key); }

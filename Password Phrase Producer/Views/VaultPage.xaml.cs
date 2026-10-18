@@ -32,6 +32,7 @@ public partial class VaultPage : ContentPage
     private int _modalDepth;
     private PendingVaultEntryRequest? _pendingVaultRequest;
     private bool _isSubscribedToUnlockChanges;
+    private bool _processingPendingRequest;
 
     public VaultPage(VaultPageViewModel viewModel, IUnlockAttemptGate attemptGate,
         IRecoveryQuestionsService recoveryQuestions)
@@ -167,7 +168,7 @@ public partial class VaultPage : ContentPage
         }
 
         var entry = new PasswordVaultEntry();
-        await ShowEditorAsync(entry, "Neuer Passwort Tresor-Eintrag");
+        await ShowEditorAsync(entry, "Neuer Passwort-Tresor-Eintrag", isNew: true);
     }
 
     private async Task HandlePendingVaultRequestAsync()
@@ -193,21 +194,39 @@ public partial class VaultPage : ContentPage
 
     private async Task ProcessPendingVaultRequestAsync(PendingVaultEntryRequest request)
     {
-        if (!_viewModel.IsUnlocked)
+        if (!_viewModel.IsUnlocked || _processingPendingRequest)
         {
             return;
         }
 
         _pendingVaultRequest = null;
-        VaultNavigationCoordinator.ClearPendingRequest(request.Id);
         DetachUnlockSubscription();
-
-        var entry = new PasswordVaultEntry
+        _processingPendingRequest = true;
+        BeginModalInteraction();
+        try
         {
-            Password = request.Password
-        };
-
-        await ShowEditorAsync(entry, "Passwort zum Passwort Tresor hinzufügen");
+            var choice = await DisplayActionSheet("Passwort verwenden", "Abbrechen", null, "Neuer Eintrag", "Bestehender Eintrag");
+            if (!_viewModel.IsUnlocked || string.IsNullOrEmpty(request.Password)) return;
+            if (choice == "Neuer Eintrag")
+                await ShowEditorAsync(new PasswordVaultEntry(), "Neuer Passwort-Tresor-Eintrag", isNew: true, generatedPassword: request.Password);
+            else if (choice == "Bestehender Eintrag")
+            {
+                var entries = await _viewModel.GetEntriesForSelectionAsync();
+                var entry = await VaultEntryPickerPage.ShowAsync(Navigation, entries, _viewModel.VaultService);
+                if (entry is not null && _viewModel.IsUnlocked && !string.IsNullOrEmpty(request.Password))
+                    await ShowEditorAsync(entry, "Passwortwechsel vormerken", generatedPassword: request.Password);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_viewModel.IsUnlocked) await DisplayAlert("Passwort übernehmen", ex.Message, "OK");
+        }
+        finally
+        {
+            VaultNavigationCoordinator.ClearPendingRequest(request.Id);
+            _processingPendingRequest = false;
+            EndModalInteraction();
+        }
     }
 
     private void AttachUnlockSubscription()
@@ -264,7 +283,12 @@ public partial class VaultPage : ContentPage
         BeginModalInteraction();
         try
         {
-            var editRequested = await VaultEntryDetailPage.ShowAsync(Navigation, entry);
+            var editRequested = await VaultEntryDetailPage.ShowAsync(Navigation, entry, async (snapshot, action) =>
+            {
+                var updated = await _viewModel.VaultService.ApplyPasswordChangeAsync(snapshot.Id, snapshot.ModifiedAt, action);
+                entry = updated;
+                return updated;
+            });
             if (editRequested)
             {
                 var editable = entry.Clone();
@@ -338,15 +362,17 @@ public partial class VaultPage : ContentPage
         }
     }
 
-    private async Task ShowEditorAsync(PasswordVaultEntry entry, string title)
+    private async Task ShowEditorAsync(PasswordVaultEntry entry, string title, bool isNew = false, string? generatedPassword = null)
     {
+        var expectedRevision = isNew ? (DateTimeOffset?)null : entry.ModifiedAt;
         BeginModalInteraction();
         try
         {
-            PasswordVaultEntry? result;
+            VaultEntryEditorResult? result;
             try
             {
-                result = await VaultEntryEditorPage.ShowAsync(Navigation, entry, title, _viewModel.AvailableCategories);
+                result = await VaultEntryEditorPage.ShowAsync(Navigation, entry, title, _viewModel.AvailableCategories,
+                    isNew ? VaultEntryEditorKind.NewPassword : VaultEntryEditorKind.ExistingPassword, generatedPassword);
             }
             catch (InvalidOperationException ex)
             {
@@ -372,7 +398,7 @@ public partial class VaultPage : ContentPage
 
             try
             {
-                await _viewModel.SaveEntryAsync(result);
+                await _viewModel.SaveEntryAsync(result.Entry, expectedRevision, confirmPasswordChange: result.ConfirmPasswordChange);
             }
             catch (Exception ex)
             {

@@ -311,9 +311,15 @@ public class VaultPageViewModel : INotifyPropertyChanged
         }
     }
 
-    public async Task SaveEntryAsync(PasswordVaultEntry entry, CancellationToken cancellationToken = default)
+    public PasswordVaultService VaultService => _vaultService;
+
+    public Task<IReadOnlyList<PasswordVaultEntry>> GetEntriesForSelectionAsync()
+        => _vaultService.GetEntriesAsync();
+
+    public async Task<PasswordVaultEntry> SaveEntryAsync(PasswordVaultEntry entry, DateTimeOffset? expectedModifiedAt,
+        CancellationToken cancellationToken = default, bool confirmPasswordChange = false)
     {
-        await _vaultService.AddOrUpdateEntryAsync(entry, cancellationToken);
+        return await _vaultService.AddOrUpdateEntryAsync(entry, cancellationToken, expectedModifiedAt, confirmPasswordChange);
     }
 
     public async Task DeleteEntryAsync(PasswordVaultEntry entry, CancellationToken cancellationToken = default)

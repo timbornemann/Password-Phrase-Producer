@@ -12,6 +12,8 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     private string _label = string.Empty;
     private string _username = string.Empty;
     private string _password = string.Empty;
+    private string _pendingPassword = string.Empty;
+    private string _previousPassword = string.Empty;
     private string _category = string.Empty;
     private string _url = string.Empty;
     private string _notes = string.Empty;
@@ -43,6 +45,18 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     {
         get => _password;
         set => SetProperty(ref _password, value);
+    }
+
+    public string PendingPassword
+    {
+        get => _pendingPassword;
+        set => SetProperty(ref _pendingPassword, value ?? string.Empty);
+    }
+
+    public string PreviousPassword
+    {
+        get => _previousPassword;
+        set => SetProperty(ref _previousPassword, value ?? string.Empty);
     }
 
     public string Category
@@ -98,6 +112,8 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
             Label = Label,
             Username = Username,
             Password = Password,
+            PendingPassword = PendingPassword,
+            PreviousPassword = PreviousPassword,
             Category = Category,
             Url = Url,
             Notes = Notes,

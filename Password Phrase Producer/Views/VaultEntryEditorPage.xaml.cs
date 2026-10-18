@@ -7,36 +7,63 @@ using System.Text;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.ApplicationModel;
 using Password_Phrase_Producer.Models;
+using Password_Phrase_Producer.Services.Vault;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Password_Phrase_Producer.Views;
 
+public enum VaultEntryEditorKind { Data, NewPassword, ExistingPassword }
+
+public sealed record VaultEntryEditorResult(PasswordVaultEntry Entry, bool ConfirmPasswordChange = false);
+
 public partial class VaultEntryEditorPage : ContentPage
 {
-    private readonly TaskCompletionSource<PasswordVaultEntry?> _resultSource = new();
+    private readonly TaskCompletionSource<VaultEntryEditorResult?> _resultSource = new();
     private readonly List<string> _availableCategories = new();
     private Page? _modalHost;
+    private readonly VaultEntryEditorKind _kind;
+    private readonly PasswordVaultService? _vault;
+    private bool _isGenerating;
+    private bool _closed;
+    private bool _saving;
+    private bool _closing;
 
-    public VaultEntryEditorPage(PasswordVaultEntry entry, string title, IEnumerable<string>? availableCategories)
+    public VaultEntryEditorPage(PasswordVaultEntry entry, string title, IEnumerable<string>? availableCategories,
+        VaultEntryEditorKind kind = VaultEntryEditorKind.Data, string? generatedPassword = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
 
         SetAvailableCategories(availableCategories);
 
         InitializeComponent();
-        BindingContext = entry;
+        _kind = kind;
+        BindingContext = entry.Clone();
         Title = title;
+        HeaderLabel.Text = title;
+        var hasCurrentPassword = kind == VaultEntryEditorKind.ExistingPassword && !string.IsNullOrEmpty(entry.Password);
+        CurrentPasswordSection.IsVisible = hasCurrentPassword;
+        PasswordInputLabel.Text = hasCurrentPassword ? "Neues Passwort" : "Passwort";
+        PasswordInput.Text = generatedPassword ?? (hasCurrentPassword ? entry.PendingPassword : entry.Password);
+        GeneratePasswordButton.IsVisible = kind != VaultEntryEditorKind.Data;
+        PendingPasswordHint.IsVisible = hasCurrentPassword;
+        if (kind != VaultEntryEditorKind.Data)
+        {
+            _vault = Application.Current?.Handler?.MauiContext?.Services.GetService<PasswordVaultService>();
+            if (_vault is not null) _vault.Locked += OnVaultLocked;
+        }
         UpdateCategorySuggestions(entry.Category, false);
     }
 
-    public Task<PasswordVaultEntry?> Result => _resultSource.Task;
+    public Task<VaultEntryEditorResult?> Result => _resultSource.Task;
 
     public ObservableCollection<string> CategorySuggestions { get; } = new();
 
-    public static async Task<PasswordVaultEntry?> ShowAsync(INavigation? navigation, PasswordVaultEntry entry, string title, IEnumerable<string>? availableCategories)
+    public static async Task<VaultEntryEditorResult?> ShowAsync(INavigation? navigation, PasswordVaultEntry entry, string title, IEnumerable<string>? availableCategories,
+        VaultEntryEditorKind kind = VaultEntryEditorKind.Data, string? generatedPassword = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
 
-        var page = new VaultEntryEditorPage(entry, title, availableCategories);
+        var page = new VaultEntryEditorPage(entry, title, availableCategories, kind, generatedPassword);
         var (navigationHost, diagnostics) = ResolveNavigationHost(navigation);
         var modalHost = page.CreateModalHost();
 
@@ -53,18 +80,23 @@ public partial class VaultEntryEditorPage : ContentPage
         }
         catch (NullReferenceException ex)
         {
+            page.ClearSensitiveState();
             var message = $"Beim Öffnen des Passwort Tresor-Editors trat eine NullReferenceException im Navigationssystem auf.";
             Debug.WriteLine($"[VaultEntryEditorPage] {message}\n{ex}");
             throw CreateNavigationException(message, diagnostics, navigationHost, ex);
         }
         catch (Exception ex)
         {
+            page.ClearSensitiveState();
             var message = $"PushModalAsync für den Passwort Tresor-Editor ist fehlgeschlagen ({navigationHost.GetType().FullName}). Grund: {ex.Message}";
             Debug.WriteLine($"[VaultEntryEditorPage] {message}\n{ex}");
             throw CreateNavigationException(message, diagnostics, navigationHost, ex);
         }
 
-        return await page.Result.ConfigureAwait(false);
+        var result = await page.Result.ConfigureAwait(false);
+        await page.CloseAsync().ConfigureAwait(false);
+        await MainThread.InvokeOnMainThreadAsync(page.ClearSensitiveState);
+        return result;
     }
 
     private void SetAvailableCategories(IEnumerable<string>? availableCategories)
@@ -102,19 +134,61 @@ public partial class VaultEntryEditorPage : ContentPage
 
     private async void OnSaveClicked(object? sender, EventArgs e)
     {
-        if (BindingContext is PasswordVaultEntry entry)
+        if (_saving || _closed || _kind != VaultEntryEditorKind.Data && _vault?.IsUnlocked != true) return;
+        _saving = true;
+        try
         {
-            entry.ModifiedAt = DateTimeOffset.UtcNow;
-            _resultSource.TrySetResult(entry);
-        }
+            if (BindingContext is not PasswordVaultEntry entry) return;
+            var candidate = PasswordInput.Text ?? string.Empty;
+            var result = entry.Clone();
+            if (_kind == VaultEntryEditorKind.ExistingPassword && !string.IsNullOrEmpty(candidate))
+            {
+                var replace = PasswordChangeWorkflow.RequiresReplacementConfirmation(entry, candidate);
+                if (replace && !await DisplayAlert("Neues Passwort ersetzen?", "Das bereits vorgemerkte Passwort wird ersetzt. Das aktuelle Passwort bleibt erhalten.", "Ersetzen", "Abbrechen")) return;
+                if (_closed || _vault?.IsUnlocked != true) return;
+                result = PasswordChangeWorkflow.WithCandidate(entry, candidate, replace);
+            }
+            else if (_kind != VaultEntryEditorKind.ExistingPassword)
+                result.Password = candidate;
 
-        await CloseAsync().ConfigureAwait(false);
+            var confirmPasswordChange = false;
+            if (_kind == VaultEntryEditorKind.ExistingPassword && !string.IsNullOrEmpty(result.PendingPassword) &&
+                string.Equals(candidate, result.PendingPassword, StringComparison.Ordinal))
+            {
+                const string accept = "Ja, übernehmen";
+                const string defer = "Nur vormerken";
+                var choice = await DisplayActionSheet("Passwort beim Dienst bereits geändert?", "Abbrechen", null, accept, defer);
+                if (_closed || _vault?.IsUnlocked != true || choice != accept && choice != defer) return;
+                confirmPasswordChange = choice == accept;
+            }
+            _resultSource.TrySetResult(new VaultEntryEditorResult(result, confirmPasswordChange));
+        }
+        finally { _saving = false; }
     }
 
-    private async void OnCancelClicked(object? sender, EventArgs e)
+    private async void OnGeneratePasswordClicked(object? sender, EventArgs e)
+    {
+        if (_isGenerating || _closed || _vault?.IsUnlocked != true) return;
+        _isGenerating = true;
+        try
+        {
+            var password = await PasswordGenerationPickerPage.ShowAsync(Navigation);
+            if (!_closed && _vault.IsUnlocked && password is not null) PasswordInput.Text = password;
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) await DisplayAlert("Passwort erstellen", ex.Message, "OK");
+        }
+        finally
+        {
+            _isGenerating = false;
+            if (_closed) await CloseAsync();
+        }
+    }
+
+    private void OnCancelClicked(object? sender, EventArgs e)
     {
         _resultSource.TrySetResult(null);
-        await CloseAsync().ConfigureAwait(false);
     }
 
     private void OnCloseTapped(object? sender, TappedEventArgs e)
@@ -202,12 +276,28 @@ public partial class VaultEntryEditorPage : ContentPage
             _resultSource.TrySetResult(null);
         }
 
-        return base.OnBackButtonPressed();
+        return true;
     }
 
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
+        // Opening the method picker must not discard the entry draft.
+        if (_isGenerating && !_closed && _vault?.IsUnlocked == true) return;
+        ClearSensitiveState();
+    }
+
+    private void OnVaultLocked(object? sender, EventArgs e)
+    {
+        if (MainThread.IsMainThread) ClearSensitiveState();
+        else Dispatcher.Dispatch(ClearSensitiveState);
+    }
+
+    private void ClearSensitiveState()
+    {
+        if (_closed) return;
+        _closed = true;
+        if (_vault is not null) _vault.Locked -= OnVaultLocked;
         _resultSource.TrySetResult(null);
         BindingContext = null;
         SensitivePageTextClearer.Clear(Content);
@@ -217,6 +307,7 @@ public partial class VaultEntryEditorPage : ContentPage
 
     private async Task CloseAsync()
     {
+        if (_closing) return;
         var navigationHost = Shell.Current?.Navigation
             ?? Navigation
             ?? Application.Current?.MainPage?.Navigation;
@@ -225,6 +316,7 @@ public partial class VaultEntryEditorPage : ContentPage
         {
             return;
         }
+        _closing = true;
 
         async Task PopAsync()
         {
@@ -276,6 +368,7 @@ public partial class VaultEntryEditorPage : ContentPage
         {
             Debug.WriteLine($"[VaultEntryEditorPage] Fehler beim Schließen des Editors: {ex}");
         }
+        finally { _closing = false; }
     }
 
     private Page CreateModalHost()

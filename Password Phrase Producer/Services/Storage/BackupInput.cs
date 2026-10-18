@@ -66,8 +66,12 @@ internal static class BackupInput
             aes.Decrypt(validated.Cipher.AsSpan(0, 12), validated.Cipher.AsSpan(12, cipherLength),
                 validated.Cipher.AsSpan(12 + cipherLength, 16), plaintext);
             using var document = JsonDocument.Parse(plaintext);
-            if (!document.RootElement.TryGetProperty("entries", out var entries) ||
-                entries.ValueKind != JsonValueKind.Array)
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries) ||
+                entries.ValueKind != JsonValueKind.Array &&
+                !(entries.ValueKind == JsonValueKind.Object && root.TryGetProperty("schemaVersion", out var schema) &&
+                  schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out var version) && version == 2 &&
+                  entries.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array))
                 throw new InvalidDataException("Die Sicherungsdatei enthält keinen gültigen Snapshot.");
             validateSnapshot?.Invoke(plaintext);
         }

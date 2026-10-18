@@ -8,7 +8,7 @@ public class SyncModels
 {
     public class ExternalVaultHeader
     {
-        public int Version { get; set; } = 1;
+        public int Version { get; set; } = 2;
         public string Salt { get; set; } = ""; // Base64
         public string Verifier { get; set; } = ""; // Base64
         public int Iterations { get; set; } = 200_000;

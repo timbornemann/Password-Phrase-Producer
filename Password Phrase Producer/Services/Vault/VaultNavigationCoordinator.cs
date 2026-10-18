@@ -14,7 +14,9 @@ public sealed class PendingVaultEntryRequest
 
     public Guid Id { get; }
 
-    public string Password { get; }
+    public string Password { get; private set; }
+
+    internal void Clear() => Password = string.Empty;
 }
 
 public static class VaultNavigationCoordinator
@@ -34,6 +36,7 @@ public static class VaultNavigationCoordinator
     {
         lock (SyncRoot)
         {
+            _pendingRequest?.Clear();
             var request = new PendingVaultEntryRequest(password);
             _pendingRequest = request;
             return request;
@@ -46,6 +49,7 @@ public static class VaultNavigationCoordinator
         {
             if (_pendingRequest?.Id == requestId)
             {
+                _pendingRequest.Clear();
                 _pendingRequest = null;
             }
         }
@@ -55,6 +59,7 @@ public static class VaultNavigationCoordinator
     {
         lock (SyncRoot)
         {
+            _pendingRequest?.Clear();
             _pendingRequest = null;
         }
     }
