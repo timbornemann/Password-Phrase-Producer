@@ -5,8 +5,12 @@
              BackgroundColor="{StaticResource BackgroundDark1}"
              Shell.NavBarIsVisible="False">
     <ScrollView>
-        <VerticalStackLayout x:Name="PageContentLayout" Padding="22,20,22,28" Spacing="0">
-            <Grid WidthRequest="44" HeightRequest="44" HorizontalOptions="Start" Margin="0,0,0,58">
+        <VerticalStackLayout x:Name="PageContentLayout"
+                             Padding="20,18,20,32"
+                             Spacing="0"
+                             VerticalOptions="Start">
+            <Grid WidthRequest="44" HeightRequest="44"
+                  HorizontalOptions="Start" Margin="0,0,0,26">
                 <Grid.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnOpenMenuTapped" />
                 </Grid.GestureRecognizers>
@@ -15,75 +19,80 @@
             </Grid>
 
             <Label Text="Sicherheitszentrale" FontSize="29" FontAttributes="Bold"
-                   TextColor="{StaticResource TextPrimary}" Margin="0,0,0,72" />
+                   TextColor="{StaticResource TextPrimary}" Margin="0,0,0,26" />
 
-            <VerticalStackLayout Spacing="0">
-                <Grid ColumnDefinitions="40,*,Auto" ColumnSpacing="12"
-                      MinimumHeightRequest="86" Padding="0,10">
-                    <Grid.GestureRecognizers>
+            <VerticalStackLayout Spacing="10">
+                <Border Style="{StaticResource NavigationTileStyle}"
+                        MinimumHeightRequest="70"
+                        SemanticProperties.Description="Passwort-Tresor öffnen">
+                    <Border.GestureRecognizers>
                         <TapGestureRecognizer Command="{Binding NavigateToVaultCommand}" />
-                    </Grid.GestureRecognizers>
-                    <Label Text="01" FontSize="13" TextColor="{StaticResource TextTertiary}"
-                           VerticalOptions="Center" />
-                    <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
-                        <Label Text="Passwort-Tresor" FontSize="18" TextColor="{StaticResource TextPrimary}" />
-                        <Label Text="Passwörter speichern und verwalten" FontSize="12"
-                               TextColor="{StaticResource TextTertiary}" />
-                    </VerticalStackLayout>
-                    <Image Grid.Column="2" Source="chevronright.png" WidthRequest="15" HeightRequest="15"
-                           Opacity="0.7" VerticalOptions="Center" />
-                </Grid>
-                <BoxView HeightRequest="1" Color="{StaticResource BorderSubtle}" />
+                    </Border.GestureRecognizers>
+                    <Grid ColumnDefinitions="3,*,Auto" ColumnSpacing="14">
+                        <BoxView Color="{StaticResource BrandPrimary}" WidthRequest="3"
+                                 HeightRequest="24" VerticalOptions="Center" />
+                        <Label Grid.Column="1" Text="Passwort-Tresor" FontSize="17"
+                               FontAttributes="Bold" TextColor="{StaticResource TextPrimary}"
+                               VerticalOptions="Center" />
+                        <Image Grid.Column="2" Source="chevronright.png"
+                               WidthRequest="15" HeightRequest="15"
+                               VerticalOptions="Center" />
+                    </Grid>
+                </Border>
 
-                <Grid ColumnDefinitions="40,*,Auto" ColumnSpacing="12"
-                      MinimumHeightRequest="86" Padding="0,10">
-                    <Grid.GestureRecognizers>
+                <Border Style="{StaticResource NavigationTileStyle}"
+                        MinimumHeightRequest="70"
+                        SemanticProperties.Description="Datentresor öffnen">
+                    <Border.GestureRecognizers>
                         <TapGestureRecognizer Command="{Binding NavigateToDataVaultCommand}" />
-                    </Grid.GestureRecognizers>
-                    <Label Text="02" FontSize="13" TextColor="{StaticResource TextTertiary}"
-                           VerticalOptions="Center" />
-                    <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
-                        <Label Text="Datentresor" FontSize="18" TextColor="{StaticResource TextPrimary}" />
-                        <Label Text="Notizen, Schlüssel und Zugangsdaten" FontSize="12"
-                               TextColor="{StaticResource TextTertiary}" />
-                    </VerticalStackLayout>
-                    <Image Grid.Column="2" Source="chevronright.png" WidthRequest="15" HeightRequest="15"
-                           Opacity="0.7" VerticalOptions="Center" />
-                </Grid>
-                <BoxView HeightRequest="1" Color="{StaticResource BorderSubtle}" />
+                    </Border.GestureRecognizers>
+                    <Grid ColumnDefinitions="3,*,Auto" ColumnSpacing="14">
+                        <BoxView Color="{StaticResource BrandPrimary}" WidthRequest="3"
+                                 HeightRequest="24" VerticalOptions="Center" />
+                        <Label Grid.Column="1" Text="Datentresor" FontSize="17"
+                               FontAttributes="Bold" TextColor="{StaticResource TextPrimary}"
+                               VerticalOptions="Center" />
+                        <Image Grid.Column="2" Source="chevronright.png"
+                               WidthRequest="15" HeightRequest="15"
+                               VerticalOptions="Center" />
+                    </Grid>
+                </Border>
 
-                <Grid ColumnDefinitions="40,*,Auto" ColumnSpacing="12"
-                      MinimumHeightRequest="86" Padding="0,10">
-                    <Grid.GestureRecognizers>
+                <Border Style="{StaticResource NavigationTileStyle}"
+                        MinimumHeightRequest="70"
+                        SemanticProperties.Description="Passwort erstellen öffnen">
+                    <Border.GestureRecognizers>
                         <TapGestureRecognizer Command="{Binding NavigateToGenerationCommand}" />
-                    </Grid.GestureRecognizers>
-                    <Label Text="03" FontSize="13" TextColor="{StaticResource TextTertiary}"
-                           VerticalOptions="Center" />
-                    <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
-                        <Label Text="Passwort erstellen" FontSize="18" TextColor="{StaticResource TextPrimary}" />
-                        <Label Text="Neue Passwörter und Phrasen" FontSize="12"
-                               TextColor="{StaticResource TextTertiary}" />
-                    </VerticalStackLayout>
-                    <Image Grid.Column="2" Source="chevronright.png" WidthRequest="15" HeightRequest="15"
-                           Opacity="0.7" VerticalOptions="Center" />
-                </Grid>
-                <BoxView HeightRequest="1" Color="{StaticResource BorderSubtle}" />
+                    </Border.GestureRecognizers>
+                    <Grid ColumnDefinitions="3,*,Auto" ColumnSpacing="14">
+                        <BoxView Color="{StaticResource BrandPrimary}" WidthRequest="3"
+                                 HeightRequest="24" VerticalOptions="Center" />
+                        <Label Grid.Column="1" Text="Passwort erstellen" FontSize="17"
+                               FontAttributes="Bold" TextColor="{StaticResource TextPrimary}"
+                               VerticalOptions="Center" />
+                        <Image Grid.Column="2" Source="chevronright.png"
+                               WidthRequest="15" HeightRequest="15"
+                               VerticalOptions="Center" />
+                    </Grid>
+                </Border>
 
-                <Grid ColumnDefinitions="40,*,Auto" ColumnSpacing="12"
-                      MinimumHeightRequest="86" Padding="0,10">
-                    <Grid.GestureRecognizers>
+                <Border Style="{StaticResource NavigationTileStyle}"
+                        MinimumHeightRequest="70"
+                        SemanticProperties.Description="Authenticator öffnen">
+                    <Border.GestureRecognizers>
                         <TapGestureRecognizer Command="{Binding NavigateToAuthenticatorCommand}" />
-                    </Grid.GestureRecognizers>
-                    <Label Text="04" FontSize="13" TextColor="{StaticResource TextTertiary}"
-                           VerticalOptions="Center" />
-                    <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
-                        <Label Text="Authenticator" FontSize="18" TextColor="{StaticResource TextPrimary}" />
-                        <Label Text="Zwei-Faktor-Codes öffnen" FontSize="12"
-                               TextColor="{StaticResource TextTertiary}" />
-                    </VerticalStackLayout>
-                    <Image Grid.Column="2" Source="chevronright.png" WidthRequest="15" HeightRequest="15"
-                           Opacity="0.7" VerticalOptions="Center" />
-                </Grid>
+                    </Border.GestureRecognizers>
+                    <Grid ColumnDefinitions="3,*,Auto" ColumnSpacing="14">
+                        <BoxView Color="{StaticResource BrandPrimary}" WidthRequest="3"
+                                 HeightRequest="24" VerticalOptions="Center" />
+                        <Label Grid.Column="1" Text="Authenticator" FontSize="17"
+                               FontAttributes="Bold" TextColor="{StaticResource TextPrimary}"
+                               VerticalOptions="Center" />
+                        <Image Grid.Column="2" Source="chevronright.png"
+                               WidthRequest="15" HeightRequest="15"
+                               VerticalOptions="Center" />
+                    </Grid>
+                </Border>
             </VerticalStackLayout>
         </VerticalStackLayout>
     </ScrollView>

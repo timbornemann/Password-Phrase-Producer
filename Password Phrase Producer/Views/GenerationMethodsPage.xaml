@@ -69,35 +69,37 @@
 
     <ScrollView Grid.Row="1">
         <VerticalStackLayout x:Name="PageContentLayout"
-                             Spacing="14"
-                             Padding="16,0,16,28">
+                             Spacing="0"
+                             Padding="16,12,16,28"
+                             VerticalOptions="Start">
 
-            <VerticalStackLayout Spacing="0" BindableLayout.ItemsSource="{Binding ModeOptions}">
+            <VerticalStackLayout Spacing="10" BindableLayout.ItemsSource="{Binding ModeOptions}">
                 <BindableLayout.ItemTemplate>
                     <DataTemplate x:DataType="local:PasswordModeOption">
-                        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto"
-                              ColumnSpacing="12" MinimumHeightRequest="76" Padding="2,10">
-                            <Grid.GestureRecognizers>
+                        <Border Style="{StaticResource NavigationTileStyle}"
+                                MinimumHeightRequest="76"
+                                SemanticProperties.Description="{Binding Title}">
+                            <Border.GestureRecognizers>
                                 <TapGestureRecognizer Command="{Binding BindingContext.NavigateToModeCommand, Source={RelativeSource AncestorType={x:Type local:Views.GenerationMethodsPage}}}"
                                                      CommandParameter="{Binding}"/>
-                            </Grid.GestureRecognizers>
-                            <VerticalStackLayout Spacing="4" VerticalOptions="Center">
-                                <Label Text="{Binding Title}"
-                                       FontSize="16"
-                                       TextColor="{StaticResource TextPrimary}"
-                                       LineBreakMode="TailTruncation"
-                                       MaxLines="2"/>
-                                <Label Text="{Binding Description}"
-                                       FontSize="12"
-                                       TextColor="{StaticResource TextTertiary}"
-                                       LineBreakMode="TailTruncation"
-                                       MaxLines="2"/>
-                            </VerticalStackLayout>
-                            <Image Grid.Column="1" Source="chevronright.png" WidthRequest="13" HeightRequest="13"
-                                   Opacity="0.7" VerticalOptions="Center" />
-                            <BoxView Grid.Row="1" Grid.ColumnSpan="2" HeightRequest="1"
-                                     Color="{StaticResource BorderSubtle}" Margin="0,12,0,0" />
-                        </Grid>
+                            </Border.GestureRecognizers>
+                            <Grid ColumnDefinitions="3,*,Auto" ColumnSpacing="14">
+                                <BoxView Color="{StaticResource BrandPrimary}" WidthRequest="3"
+                                         HeightRequest="24" VerticalOptions="Center" />
+                                <VerticalStackLayout Grid.Column="1" Spacing="3" VerticalOptions="Center">
+                                    <Label Text="{Binding Title}"
+                                           FontSize="16" FontAttributes="Bold"
+                                           TextColor="{StaticResource TextPrimary}"
+                                           LineBreakMode="TailTruncation" MaxLines="2" />
+                                    <Label Text="{Binding Description}"
+                                           FontSize="12" TextColor="{StaticResource TextTertiary}"
+                                           LineBreakMode="TailTruncation" MaxLines="2" />
+                                </VerticalStackLayout>
+                                <Image Grid.Column="2" Source="chevronright.png"
+                                       WidthRequest="15" HeightRequest="15"
+                                       VerticalOptions="Center" />
+                            </Grid>
+                        </Border>
                     </DataTemplate>
                 </BindableLayout.ItemTemplate>
             </VerticalStackLayout>

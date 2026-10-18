@@ -405,6 +405,18 @@
         </Setter>
     </Style>
 
+    <Style TargetType="Border" x:Key="NavigationTileStyle">
+        <Setter Property="BackgroundColor" Value="{StaticResource BackgroundCardActive}" />
+        <Setter Property="Stroke" Value="{StaticResource BorderDefaultBrush}" />
+        <Setter Property="StrokeThickness" Value="1" />
+        <Setter Property="Padding" Value="16,12" />
+        <Setter Property="StrokeShape">
+            <Setter.Value>
+                <RoundRectangle CornerRadius="4" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="Border" x:Key="CompactCardStyle">
         <Setter Property="StrokeThickness" Value="1" />
         <Setter Property="Stroke" Value="{StaticResource BorderDefaultBrush}" />
