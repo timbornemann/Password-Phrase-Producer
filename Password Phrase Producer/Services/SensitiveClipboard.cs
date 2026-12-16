@@ -10,6 +10,8 @@ public static class SensitiveClipboard
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
     private static long _generation;
+    private static byte[]? _pendingDigest;
+    private static DateTimeOffset _deadline;
 
     public static async Task<bool> TryCopyAsync(string? value)
     {
@@ -29,12 +31,40 @@ public static class SensitiveClipboard
     public static async Task CopyAsync(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        await Gate.WaitAsync().ConfigureAwait(false);
+        await CopyCurrentAsync(() => (value, Lifetime), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> TryCopyCurrentAsync(Func<(string Text, TimeSpan Lifetime)?> read,
+        CancellationToken cancellationToken)
+    {
+        try { return await CopyCurrentAsync(read, cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception)
+        {
+            await ToastService.ShowAsync("Kopieren fehlgeschlagen. Die Zwischenablage ist nicht verfügbar.");
+            return false;
+        }
+    }
+
+    private static async Task<bool> CopyCurrentAsync(Func<(string Text, TimeSpan Lifetime)?> read,
+        CancellationToken cancellationToken)
+    {
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await MainThread.InvokeOnMainThreadAsync(() => SetSensitiveTextAsync(value)).ConfigureAwait(false);
-            var generation = ++_generation;
-            _ = ClearLaterAsync(ComputeDigest(value), generation);
+            return await MainThread.InvokeOnMainThreadAsync(async () =>
+            {
+                if (cancellationToken.IsCancellationRequested || read() is not { } item || item.Lifetime <= TimeSpan.Zero)
+                    return false;
+                var lifetime = item.Lifetime < Lifetime ? item.Lifetime : Lifetime;
+                var deadline = DateTimeOffset.UtcNow + lifetime;
+                await SetSensitiveTextAsync(item.Text);
+                if (_pendingDigest is not null) CryptographicOperations.ZeroMemory(_pendingDigest);
+                _pendingDigest = ComputeDigest(item.Text);
+                _deadline = deadline;
+                _ = ClearLaterAsync(++_generation, deadline - DateTimeOffset.UtcNow);
+                return true;
+            }).ConfigureAwait(false);
         }
         finally
         {
@@ -73,13 +103,21 @@ public static class SensitiveClipboard
 #endif
     }
 
-    private static async Task ClearLaterAsync(byte[] expectedDigest, long generation)
+    private static async Task ClearLaterAsync(long generation, TimeSpan delay)
     {
-        await Task.Delay(Lifetime).ConfigureAwait(false);
+        if (delay > TimeSpan.Zero) await Task.Delay(delay).ConfigureAwait(false);
+        await ClearExpiredAsync(generation).ConfigureAwait(false);
+    }
+
+    // Background clipboard reads can fail or look empty. Retry on resume,
+    // keeping only the digest of the most recent copy.
+    internal static async Task ClearExpiredAsync(long? generation = null)
+    {
         await Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (generation != _generation) return;
+            if (_pendingDigest is not { } expectedDigest ||
+                (generation.HasValue ? generation != _generation : DateTimeOffset.UtcNow < _deadline)) return;
             await MainThread.InvokeOnMainThreadAsync(async () =>
             {
                 if (Clipboard.Default.HasText &&
@@ -90,6 +128,8 @@ public static class SensitiveClipboard
                     {
                         if (CryptographicOperations.FixedTimeEquals(currentDigest, expectedDigest))
                             await Clipboard.Default.SetTextAsync(null);
+                        CryptographicOperations.ZeroMemory(expectedDigest);
+                        _pendingDigest = null;
                     }
                     finally { CryptographicOperations.ZeroMemory(currentDigest); }
                 }
@@ -101,7 +141,6 @@ public static class SensitiveClipboard
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(expectedDigest);
             Gate.Release();
         }
     }

@@ -642,7 +642,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header is null || header.Version is not (1 or 2 or 3) || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header is null || header.Version is not (1 or 2 or 3 or 4) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }
@@ -656,8 +656,8 @@ public class SynchronizationService : ISynchronizationService
 
     private async Task WriteVaultFileAsync(string path, ExternalVaultHeader header, ExternalVaultContent content, byte[] key)
     {
-        // Even writes from another vault must keep older clients from dropping backup codes.
-        header.Version = content.PasswordVault.Any(entry => entry.BackupCodes is { Length: > 0 }) ? 3 : 2;
+        // A write from another vault must preserve the password vault's format requirements.
+        header.Version = PasswordVaultSnapshotCodec.RequiredVersion(content.PasswordVault);
         var plainBytes = JsonSerializer.SerializeToUtf8Bytes(content, _jsonOptions);
         byte[] encryptedBytes;
         try { encryptedBytes = EncryptWithKey(plainBytes, key, header.Version); }
@@ -697,10 +697,14 @@ public class SynchronizationService : ISynchronizationService
         return sha.ComputeHash(key);
     }
 
-    // The header is public. Authenticate the new format so relabeling it as v2 cannot
-    // trick a legacy client into reading entries and rewriting them without their codes.
-    private static ReadOnlySpan<byte> AssociatedData(int version) =>
-        version == 3 ? "PPP-Sync-v3"u8 : default;
+    // Authenticate the public version to prevent downgrades that lose codes or links.
+    private static ReadOnlySpan<byte> AssociatedData(int version) => version switch
+    {
+        1 or 2 => default,
+        3 => "PPP-Sync-v3"u8,
+        4 => "PPP-Sync-v4"u8,
+        _ => throw new InvalidDataException("Unbekannte Sync-Version.")
+    };
 
     private static byte[] EncryptWithKey(byte[] data, byte[] key, int version)
     {

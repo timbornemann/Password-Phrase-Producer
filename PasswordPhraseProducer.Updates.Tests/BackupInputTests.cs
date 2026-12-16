@@ -40,13 +40,16 @@ public sealed class BackupInputTests
     }
 
     [Fact]
-    public void OnlyThePasswordVaultAcceptsBackupCodeSnapshots()
+    public void OnlyThePasswordVaultAcceptsBackupCodeAndAuthenticatorLinkSnapshots()
     {
         const string password = "backup password";
         var backup = EncryptSnapshot(password, """{"schemaVersion":3,"entries":{"items":[{"backupCodes":["000 123"]}]}}""");
         BackupInput.VerifyDecryptable(backup, password, passwordVault: true);
         Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, password));
-        var unknown = EncryptSnapshot(password, """{"schemaVersion":4,"entries":{"items":[]}}""");
+        var linked = EncryptSnapshot(password, """{"schemaVersion":4,"entries":{"items":[{"authenticatorEntryId":"a6e90282-4c1c-4c34-8606-d448220330b6"}]}}""");
+        BackupInput.VerifyDecryptable(linked, password, passwordVault: true);
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(linked, password));
+        var unknown = EncryptSnapshot(password, """{"schemaVersion":5,"entries":{"items":[]}}""");
         Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(unknown, password, passwordVault: true));
     }
 

@@ -2,12 +2,14 @@ using PasswordPhraseProducer.Updates;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using OtpNet;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security.Otp;
 using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Storage;
 using Microsoft.Maui.ApplicationModel;
+using Microsoft.Maui.Controls;
 
 namespace Password_Phrase_Producer.Services.Security;
 
@@ -22,6 +24,8 @@ public class TotpService
     private readonly SemaphoreSlim _syncLock = new(1, 1);
 
     public event EventHandler? EntriesChanged;
+    // Called synchronously under _syncLock. Observers must not retain or modify these entries.
+    internal event Action<IReadOnlyList<TotpEntry>>? SnapshotSaved;
 
     public bool IsUnlocked => _encryptionService.IsUnlocked;
     public bool HasPassword => _encryptionService.HasPassword;
@@ -43,6 +47,86 @@ public class TotpService
         if (!_encryptionService.IsUnlocked)
         {
             throw new InvalidOperationException("Der Authenticator ist gesperrt.");
+        }
+    }
+
+    internal async Task<bool> ReadForLinkAsync(string? password, Action<IReadOnlyList<TotpEntry>> read,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        var generation = _encryptionService.LockGeneration;
+        using var operation = AppDataOperations.Shared.BeginOperation();
+        await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await _encryptionService.ReadSnapshotForLinkAsync(password, generation,
+                (plaintext, ciphertext) => ReadScopedEntriesAsync(plaintext, ciphertext, generation, read, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
+    }
+
+    private async Task<bool> ReadScopedEntriesAsync(byte[]? plaintext, byte[]? ciphertext, long generation,
+        Action<IReadOnlyList<TotpEntry>> read, CancellationToken cancellationToken)
+    {
+        using var secrets = new ScopedSecrets();
+        var entries = new List<TotpEntry>();
+        try
+        {
+            if (plaintext is not null)
+            {
+                var options = new JsonSerializerOptions(_jsonOptions) { Converters = { secrets } };
+                var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(plaintext, options)
+                    ?? throw new InvalidDataException("Die Authenticator-Datei enthält keinen gültigen Snapshot.");
+                foreach (var dto in snapshot.Entries)
+                    entries.Add(dto.ToModel(allowIncompleteLocalEntry: true));
+                snapshot.Entries.Clear();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != _encryptionService.LockGeneration) return false;
+            if (ciphertext is not null && entries.Any(entry => entry.IsDeleted))
+                await TotpDeletionIndex.UpdateAsync(_encryptionService.SecureFiles, entries, ciphertext).ConfigureAwait(false);
+
+            return _encryptionService.ReadIfCurrent(generation, () => read(entries.AsReadOnly()), cancellationToken);
+        }
+        finally
+        {
+            foreach (var entry in entries)
+            {
+                entry.Secret = null;
+                entry.Id = Guid.Empty;
+                entry.Issuer = entry.AccountName = entry.Category = string.Empty;
+                entry.Algorithm = default;
+                entry.Digits = entry.Period = 0;
+                entry.ModifiedAt = default;
+                entry.IsDeleted = false;
+            }
+            entries.Clear();
+        }
+    }
+
+    // Track at decode time so an invalid later JSON field cannot strand previously decoded secrets.
+    private sealed class ScopedSecrets : JsonConverter<byte[]>, IDisposable
+    {
+        private readonly List<byte[]> _buffers = [];
+
+        public override byte[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            var bytes = reader.GetBytesFromBase64();
+            _buffers.Add(bytes);
+            return bytes;
+        }
+
+        public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
+            => throw new NotSupportedException();
+
+        public void Dispose()
+        {
+            foreach (var bytes in _buffers) CryptographicOperations.ZeroMemory(bytes);
+            _buffers.Clear();
         }
     }
 
@@ -359,10 +443,10 @@ public class TotpService
         };
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
-
+        byte[] encryptedBytes;
         try
         {
-            var encryptedBytes = _encryptionService.Encrypt(bytes);
+            encryptedBytes = _encryptionService.Encrypt(bytes);
 
             Directory.CreateDirectory(Path.GetDirectoryName(_totpFilePath)!);
             await AtomicFile.WriteAsync(_totpFilePath, encryptedBytes, cancellationToken).ConfigureAwait(false);
@@ -372,6 +456,8 @@ public class TotpService
             // Plain-Text JSON-Bytes aus dem Speicher löschen
             Array.Clear(bytes);
         }
+        SnapshotSaved?.Invoke(entries.AsReadOnly());
+        await TotpDeletionIndex.UpdateAsync(_encryptionService.SecureFiles, entries, encryptedBytes).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -742,6 +828,8 @@ public class TotpService
 
                 // Reset encryption service (clears password and key file)
                 await _encryptionService.ResetAsync().ConfigureAwait(false);
+                TotpDeletionIndex.Clear(_encryptionService.SecureFiles);
+                SnapshotSaved?.Invoke([]);
             }
             finally
             {

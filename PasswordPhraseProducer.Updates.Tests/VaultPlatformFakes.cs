@@ -7,6 +7,34 @@ namespace Microsoft.Maui.ApplicationModel
     {
         public static bool IsMainThread => true;
         public static void BeginInvokeOnMainThread(Action action) => action();
+        public static Task InvokeOnMainThreadAsync(Func<Task> action) => action();
+        public static Action? BeforeClipboardWrite { get; set; }
+        public static Task<T> InvokeOnMainThreadAsync<T>(Func<Task<T>> action)
+        {
+            BeforeClipboardWrite?.Invoke();
+            return action();
+        }
+    }
+}
+
+namespace Microsoft.Maui.ApplicationModel.DataTransfer
+{
+    internal sealed class Clipboard
+    {
+        public static Clipboard Default { get; } = new();
+        public string? Text { get; set; }
+        public bool Accessible { get; set; } = true;
+        public bool HasText => Accessible && Text != null;
+        public Task<string?> GetTextAsync() => Task.FromResult(Text);
+        public Task SetTextAsync(string? value) { Text = value; return Task.CompletedTask; }
+    }
+}
+
+namespace Password_Phrase_Producer.Services
+{
+    internal static class ToastService
+    {
+        public static Task ShowAsync(string message) => Task.CompletedTask;
     }
 }
 
@@ -36,6 +64,7 @@ namespace PasswordPhraseProducer.Updates.Tests
     {
         public bool Corrupt { get; set; }
         public bool Reject { get; set; }
+        public Action? DuringPrompt { get; set; }
         public int Prompts { get; private set; }
         public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task<bool> AuthenticateAsync(string reason, CancellationToken ct = default) => throw new NotSupportedException();
@@ -43,6 +72,7 @@ namespace PasswordPhraseProducer.Updates.Tests
         public Task<byte[]> DecryptAsync(byte[] data, CancellationToken ct = default)
         {
             Prompts++;
+            DuringPrompt?.Invoke();
             if (Reject) throw new BiometricAuthenticationException(BiometricAuthOutcome.Rejected, "rejected");
             var result = data.ToArray();
             if (Corrupt) result[0] ^= 1;

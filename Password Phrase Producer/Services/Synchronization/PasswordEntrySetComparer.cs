@@ -27,6 +27,7 @@ internal static class PasswordEntrySetComparer
                 entry.PendingPassword != other.PendingPassword ||
                 entry.PreviousPassword != other.PreviousPassword ||
                 !entry.BackupCodes.SequenceEqual(other.BackupCodes, StringComparer.Ordinal) ||
+                entry.AuthenticatorEntryId != other.AuthenticatorEntryId ||
                 entry.PasswordChangedAt != other.PasswordChangedAt ||
                 entry.Category != other.Category ||
                 entry.Url != other.Url ||

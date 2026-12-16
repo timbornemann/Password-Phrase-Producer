@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Password_Phrase_Producer.Models;
 
 public class PasswordVaultEntryDto
@@ -15,6 +17,9 @@ public class PasswordVaultEntryDto
     public string PreviousPassword { get; set; } = string.Empty;
 
     public string[] BackupCodes { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? AuthenticatorEntryId { get; set; }
 
     public string Category { get; set; } = string.Empty;
 
@@ -39,6 +44,7 @@ public class PasswordVaultEntryDto
             PendingPassword = entry.PendingPassword,
             PreviousPassword = entry.PreviousPassword,
             BackupCodes = entry.IsDeleted ? [] : BackupCodeList.Normalize(entry.BackupCodes),
+            AuthenticatorEntryId = entry.IsDeleted ? null : entry.AuthenticatorEntryId,
             Category = entry.Category,
             Url = entry.Url,
             Notes = entry.Notes,
@@ -60,6 +66,7 @@ public class PasswordVaultEntryDto
             PendingPassword = PendingPassword ?? string.Empty,
             PreviousPassword = PreviousPassword ?? string.Empty,
             BackupCodes = IsDeleted ? [] : BackupCodeList.Normalize(BackupCodes),
+            AuthenticatorEntryId = IsDeleted ? null : AuthenticatorEntryId,
             Category = Category,
             Url = Url,
             Notes = Notes,

@@ -75,6 +75,7 @@ public class PasswordVaultService
     public bool IsUnlocked { get { lock (_keyStateLock) return _encryptionKey is not null; } }
 
     public event EventHandler? Locked;
+    internal event Action<IList<PasswordVaultEntry>>? SnapshotSaved;
 
     public async Task<bool> HasMasterPasswordAsync(CancellationToken cancellationToken = default)
     {
@@ -590,6 +591,8 @@ public class PasswordVaultService
             try
             {
                 var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                if (entries.Any(e => !e.IsDeleted && e.AuthenticatorEntryId.HasValue))
+                    entries = await RemoveDeletedAuthenticatorLinksAsync(entries, generation, cancellationToken).ConfigureAwait(false);
                 var visibleEntries = entries
                     .Where(e => !e.IsDeleted) // Filter out soft-deleted items
                     .OrderBy(e => e.DisplayCategory, StringComparer.CurrentCultureIgnoreCase)
@@ -608,6 +611,79 @@ public class PasswordVaultService
         {
             dataOperation.Failed();
             throw;
+        }
+    }
+
+    // Keep password data inside the vault while validating an approval request.
+    internal async Task<bool> HasAuthenticatorLinkAsync(Guid passwordId, Guid accountId, CancellationToken token)
+    {
+        var entries = await GetEntriesAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return entries.Any(p => p.Id == passwordId && p.AuthenticatorEntryId == accountId);
+    }
+
+    // Called under _syncLock. A missing or locked Authenticator is never evidence of deletion.
+    private async Task<List<PasswordVaultEntry>> RemoveDeletedAuthenticatorLinksAsync(
+        List<PasswordVaultEntry> entries, long generation, CancellationToken cancellationToken)
+    {
+        var saving = false;
+        try
+        {
+            var directory = Path.GetDirectoryName(_vaultFilePath)!;
+            var deleted = await TotpDeletionIndex.ReadCurrentAsync(_secureFileService, directory, cancellationToken)
+                .ConfigureAwait(false);
+            if (deleted is null || generation != LockGeneration) return entries;
+            var candidates = entries.Where(e => !e.IsDeleted && e.AuthenticatorEntryId is Guid id && deleted.ContainsKey(id))
+                .Select(e => (e.Id, e.AuthenticatorEntryId)).ToHashSet();
+            if (candidates.Count == 0) return entries;
+
+            var refreshed = new List<PasswordVaultEntry>(entries);
+            var hasSync = await _syncService.HasConfigurationAsync().ConfigureAwait(false);
+            var readOnly = false;
+            if (hasSync)
+            {
+                // Postpone an automatic edit while offline rather than superseding a newer assignment.
+                if (!await _syncService.IsConfiguredAsync().ConfigureAwait(false)) return entries;
+                readOnly = await IsReadOnlySyncAsync().ConfigureAwait(false);
+                await MergeFromSyncReadOnlyAsync(refreshed, cancellationToken).ConfigureAwait(false);
+                var current = await TotpDeletionIndex.ReadCurrentAsync(_secureFileService, directory, cancellationToken)
+                    .ConfigureAwait(false);
+                if (current is null) return entries;
+                candidates.RemoveWhere(pair => pair.AuthenticatorEntryId is not Guid id ||
+                    !current.TryGetValue(id, out var revision) || revision != deleted[id]);
+            }
+
+            var changed = false;
+            for (var i = 0; i < refreshed.Count; i++)
+            {
+                var entry = refreshed[i];
+                if (entry.IsDeleted || !candidates.Contains((entry.Id, entry.AuthenticatorEntryId))) continue;
+                var edit = entry.Clone();
+                edit.AuthenticatorEntryId = null;
+                if (!string.IsNullOrEmpty(edit.Password))
+                    edit.PasswordChangedAt = PasswordAgePolicy.LastKnownChange(entry);
+                edit.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
+                refreshed[i] = edit;
+                changed = true;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) return entries;
+            saving = true;
+            if (changed)
+                await SaveChangesAsync(refreshed, hasSync, readOnly, cancellationToken).ConfigureAwait(false);
+            else if (hasSync && !Services.Synchronization.PasswordEntrySetComparer.AreEquivalent(entries, refreshed))
+                await SaveEntriesInternalAsync(refreshed, cancellationToken).ConfigureAwait(false);
+            return refreshed;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Authenticator-Verknüpfungen: {ex.GetType().Name}");
+            // A save may already have committed locally before the provider failed.
+            if (saving && generation == LockGeneration)
+                return await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+            return entries;
         }
     }
 
@@ -739,6 +815,7 @@ public class PasswordVaultService
                 {
                     entry.IsDeleted = true;
                     entry.BackupCodes = [];
+                    entry.AuthenticatorEntryId = null;
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
                     await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 }
@@ -1081,6 +1158,8 @@ public class PasswordVaultService
             var vaultFile = await CreateVaultFileContentAsync(encrypted, cancellationToken, metadataOverride).ConfigureAwait(false);
 
             await WriteVaultFileInternalAsync(vaultFile.RawContent, cancellationToken).ConfigureAwait(false);
+            try { SnapshotSaved?.Invoke(entries); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Tresor-Benachrichtigung: {ex.GetType().Name}"); }
             UpdateStoredEntryCount(ordered.Count);
         }
         finally

@@ -78,6 +78,7 @@ namespace Password_Phrase_Producer
         {
             base.OnResume();
             _sleeping = false;
+            _ = Services.SensitiveClipboard.ClearExpiredAsync();
             _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
 
             await InitializeNavigationAsync();

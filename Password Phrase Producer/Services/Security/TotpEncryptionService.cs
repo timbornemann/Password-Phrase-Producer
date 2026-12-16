@@ -35,6 +35,7 @@ public class TotpEncryptionService
     private bool _isUnlocked;
 
     public bool IsUnlocked { get { lock (_keyStateLock) return _isUnlocked; } }
+    internal ISecureFileService SecureFiles => _secureFileService;
 
     /// <summary>
     /// True when a password (previously called PIN) has been configured.
@@ -159,7 +160,72 @@ public class TotpEncryptionService
         }
     }
 
-    private async Task<bool> UnlockWithPasswordCoreAsync(string password, long generation)
+    // The caller holds TotpService's snapshot lock. Never publish a key for a link read,
+    // even briefly, and wait for the attempt counter to commit before exposing plaintext.
+    internal async Task<bool> ReadSnapshotForLinkAsync(string? password, long generation,
+        Func<byte[]?, byte[]?, Task<bool>> read, CancellationToken cancellationToken)
+    {
+        using var snapshot = new LinkSnapshot();
+
+        void CheckRequest()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) throw new OperationCanceledException();
+        }
+
+        async Task<bool> VerifyAsync()
+        {
+            CheckRequest();
+            var valid = password is null
+                ? await UnlockWithBiometricsCoreAsync(generation, cancellationToken, snapshot).ConfigureAwait(false)
+                : await UnlockWithPasswordCoreAsync(password, generation, cancellationToken, snapshot).ConfigureAwait(false);
+            CheckRequest(); // Cancellation must refund the gate's reserved attempt.
+            return valid;
+        }
+
+        try
+        {
+            CheckRequest();
+            var accepted = await (password is null
+                ? _attemptGate.RunBiometricAsync(ProtectedAccess.Authenticator, VerifyAsync)
+                : _attemptGate.RunPasswordAsync(ProtectedAccess.Authenticator, VerifyAsync)).ConfigureAwait(false);
+            CheckRequest();
+            return accepted && await read(snapshot.Plaintext, snapshot.Ciphertext).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (generation != LockGeneration && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    internal bool ReadIfCurrent(long generation, Action read, CancellationToken cancellationToken)
+    {
+        lock (_keyStateLock)
+        {
+            if (_lockGeneration != generation) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            read();
+            return true;
+        }
+    }
+
+    private sealed class LinkSnapshot : IDisposable
+    {
+        public byte[]? Plaintext { get; set; }
+        public byte[]? Ciphertext { get; set; }
+        public List<byte[]> TemporaryBuffers { get; } = [];
+
+        public void Dispose()
+        {
+            if (Plaintext is not null) CryptographicOperations.ZeroMemory(Plaintext);
+            if (Ciphertext is not null) CryptographicOperations.ZeroMemory(Ciphertext);
+            foreach (var buffer in TemporaryBuffers) CryptographicOperations.ZeroMemory(buffer);
+            TemporaryBuffers.Clear();
+        }
+    }
+
+    private async Task<bool> UnlockWithPasswordCoreAsync(string password, long generation,
+        CancellationToken cancellationToken = default, LinkSnapshot? snapshot = null)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
@@ -171,7 +237,8 @@ public class TotpEncryptionService
 
             try
             {
-                var encryptedMasterKey = await _secureFileService.ReadAllBytesAsync(_keyFilePath);
+                var encryptedMasterKey = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken);
+                snapshot?.TemporaryBuffers.Add(encryptedMasterKey);
                 byte[]? decryptedKey;
                 if (TotpKeyFileFormat.IsV2(encryptedMasterKey))
                 {
@@ -188,7 +255,9 @@ public class TotpEncryptionService
                         return false;
 
                     var salt = Convert.FromBase64String(saltBase64);
+                    snapshot?.TemporaryBuffers.Add(salt);
                     var expectedVerifier = Convert.FromBase64String(verifierBase64);
+                    snapshot?.TemporaryBuffers.Add(expectedVerifier);
                     if (salt.Length != SaltSizeBytes || expectedVerifier.Length != 32)
                         return false;
                     if (!int.TryParse(iterationsStr, out var iterations))
@@ -199,7 +268,9 @@ public class TotpEncryptionService
                     var passwordDerivedKey = DeriveKeyFromPassword(password, salt, iterations);
                     try
                     {
-                        if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, CreateVerifier(passwordDerivedKey)))
+                        var actualVerifier = CreateVerifier(passwordDerivedKey);
+                        snapshot?.TemporaryBuffers.Add(actualVerifier);
+                        if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, actualVerifier))
                             return false;
                         decryptedKey = DecryptWithKey(encryptedMasterKey, passwordDerivedKey);
                     }
@@ -217,12 +288,17 @@ public class TotpEncryptionService
                 }
                 try
                 {
-                    await VerifyDataFileAsync(decryptedKey).ConfigureAwait(false);
+                    await VerifyDataFileAsync(decryptedKey, cancellationToken, snapshot).ConfigureAwait(false);
                 }
                 catch
                 {
                     CryptographicOperations.ZeroMemory(decryptedKey);
                     return false;
+                }
+                if (snapshot is not null)
+                {
+                    CryptographicOperations.ZeroMemory(decryptedKey);
+                    return true;
                 }
                 lock (_keyStateLock)
                 {
@@ -257,7 +333,8 @@ public class TotpEncryptionService
         return accepted && generation == LockGeneration;
     }
 
-    private async Task<bool> UnlockWithBiometricsCoreAsync(long generation, CancellationToken cancellationToken)
+    private async Task<bool> UnlockWithBiometricsCoreAsync(long generation, CancellationToken cancellationToken,
+        LinkSnapshot? snapshot = null)
     {
         if (generation != LockGeneration || cancellationToken.IsCancellationRequested) return false;
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
@@ -268,16 +345,20 @@ public class TotpEncryptionService
             if (!TotpBiometricKeyRecord.TryParse(stored, out var record) || record is null) return false;
 
             var keyFile = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken).ConfigureAwait(false);
+            snapshot?.TemporaryBuffers.Add(keyFile);
             if (!record.MatchesKeyFile(keyFile) || generation != LockGeneration || cancellationToken.IsCancellationRequested)
                 return false;
 
             byte[]? key = null;
             try
             {
-                key = await _biometricService.DecryptAsync(Convert.FromBase64String(record.EncryptedKey), cancellationToken)
+                var encryptedKey = Convert.FromBase64String(record.EncryptedKey);
+                snapshot?.TemporaryBuffers.Add(encryptedKey);
+                key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken)
                     .ConfigureAwait(false);
                 if (!record.MatchesMasterKey(key)) return false;
-                await VerifyDataFileAsync(key, cancellationToken).ConfigureAwait(false);
+                await VerifyDataFileAsync(key, cancellationToken, snapshot).ConfigureAwait(false);
+                if (snapshot is not null) return true;
 
                 lock (_keyStateLock)
                 {
@@ -513,19 +594,25 @@ public class TotpEncryptionService
         }
     }
 
-    private async Task VerifyDataFileAsync(byte[] key, CancellationToken cancellationToken = default)
+    private async Task VerifyDataFileAsync(byte[] key, CancellationToken cancellationToken, LinkSnapshot? snapshot)
     {
         if (!File.Exists(_dataFilePath)) return;
         var encrypted = await File.ReadAllBytesAsync(_dataFilePath, cancellationToken).ConfigureAwait(false);
-        var plain = DecryptWithKey(encrypted, key);
+        if (snapshot is not null) snapshot.Ciphertext = encrypted;
+        byte[]? plain = DecryptWithKey(encrypted, key);
         try
         {
             if (plain.Length == 0)
                 throw new InvalidDataException("Die Authenticator-Datei enthält keinen gültigen Snapshot.");
+            if (snapshot is not null)
+            {
+                snapshot.Plaintext = plain;
+                plain = null; // LinkSnapshot now owns and clears the buffer.
+            }
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(plain);
+            if (plain is not null) CryptographicOperations.ZeroMemory(plain);
         }
     }
 
