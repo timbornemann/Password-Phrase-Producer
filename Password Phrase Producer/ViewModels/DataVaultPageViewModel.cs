@@ -26,6 +26,7 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
     private readonly IBiometricAuthenticationService _biometricAuthenticationService;
     private readonly IUnlockAttemptGate _attemptGate;
     private bool _isBusy;
+    private long? _pendingRefreshGeneration;
     private bool _isListening;
     private long _lifecycleGeneration;
     private bool _isUnlocked;
@@ -107,6 +108,11 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
             if (SetProperty(ref _isBusy, value))
             {
                 UpdateCommandStates();
+                if (!value && _pendingRefreshGeneration is { } generation)
+                {
+                    _pendingRefreshGeneration = null;
+                    RefreshAfterChange(generation);
+                }
             }
         }
     }
@@ -124,6 +130,7 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
     }
 
     public bool IsLocked => !IsUnlocked;
+    internal bool HasActiveSession => _isListening && IsUnlocked && _vaultService.IsUnlocked;
 
     public bool IsNewVault
     {
@@ -244,6 +251,7 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
     private void ClearSensitiveState()
     {
         var generation = Interlocked.Read(ref _lifecycleGeneration);
+        _pendingRefreshGeneration = null;
         IsUnlocked = false;
         _hasAttemptedAutoBiometric = false;
         Password = string.Empty;
@@ -271,43 +279,56 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await EnsureAccessStateAsync(cancellationToken);
-
-        if (IsUnlocked)
+        var generation = Interlocked.Read(ref _lifecycleGeneration);
+        try
         {
-            await ReloadAsync(cancellationToken);
+            await EnsureAccessStateAsync(cancellationToken);
+            if (_isListening && generation == Interlocked.Read(ref _lifecycleGeneration) && IsUnlocked)
+                await ReloadAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            LockAfterReadFailure(generation, ex);
         }
     }
 
     public async Task ReloadAsync(CancellationToken cancellationToken = default, bool allowWhileBusy = false)
     {
-        if ((!allowWhileBusy && IsBusy) || !IsUnlocked)
+        if (!HasActiveSession) return;
+        var generation = Interlocked.Read(ref _lifecycleGeneration);
+        var wasBusy = IsBusy;
+        if (wasBusy && !allowWhileBusy)
         {
+            _pendingRefreshGeneration = generation;
             return;
         }
 
         try
         {
-            var generation = Interlocked.Read(ref _lifecycleGeneration);
             IsBusy = true;
+            // This read includes all changes reported before it started.
+            _pendingRefreshGeneration = null;
             var entries = await _vaultService.GetEntriesAsync(cancellationToken);
             if (_isListening && _vaultService.IsUnlocked && generation == Interlocked.Read(ref _lifecycleGeneration))
                 UpdateEntries(entries, generation);
         }
-        catch (InvalidDataException ex)
-        {
-            UnlockError = $"Fehler: {ex.Message}";
-            IsUnlocked = false;
-        }
         catch (Exception ex)
         {
-            UnlockError = "Ein unerwarteter Fehler ist aufgetreten.";
-            Debug.WriteLine(ex);
+            LockAfterReadFailure(generation, ex);
         }
         finally
         {
-            IsBusy = false;
+            IsBusy = wasBusy;
         }
+    }
+
+    private void LockAfterReadFailure(long generation, Exception ex)
+    {
+        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
+        Debug.WriteLine($"Tresor konnte nicht geladen werden: {ex.GetType().Name}");
+        _vaultService.Lock();
+        IsNewVault = false;
+        UnlockError = "Der Tresor konnte nicht gelesen werden. Die Daten wurden nicht überschrieben.";
     }
 
     public async Task SaveEntryAsync(PasswordVaultEntry entry, CancellationToken cancellationToken = default)
@@ -355,14 +376,26 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
     {
         var generation = Interlocked.Read(ref _lifecycleGeneration);
         if (!_isListening) return;
+        var configured = await _vaultService.HasMasterPasswordAsync(cancellationToken);
+        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
+        var available = false;
+        var enrolled = false;
+        try
+        {
+            available = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken);
+            enrolled = available && await _vaultService.HasBiometricKeyAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A device failure should leave the password route usable.
+            available = false;
+        }
+        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
         IsUnlocked = _vaultService.IsUnlocked;
-        IsNewVault = !await _vaultService.HasMasterPasswordAsync(cancellationToken);
-        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
-        CanUseBiometric = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken);
-        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
-        IsBiometricConfigured = CanUseBiometric && await _vaultService.HasBiometricKeyAsync(cancellationToken);
-        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
-        EnableBiometric = IsBiometricConfigured;
+        IsNewVault = !configured;
+        CanUseBiometric = available;
+        IsBiometricConfigured = enrolled;
+        EnableBiometric = enrolled;
         UnlockError = null;
 
         if (!IsUnlocked)
@@ -465,7 +498,8 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             if (_vaultService.IsUnlocked) _vaultService.Lock();
-            UnlockError = ex.Message;
+            Debug.WriteLine($"Entsperren fehlgeschlagen: {ex.GetType().Name}");
+            UnlockError = "Der Tresor konnte nicht geöffnet werden. Bitte versuche es erneut.";
         }
         finally
         {
@@ -508,7 +542,8 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             if (_vaultService.IsUnlocked) _vaultService.Lock();
-            UnlockError = ex.Message;
+            Debug.WriteLine($"Biometrische Anmeldung fehlgeschlagen: {ex.GetType().Name}");
+            UnlockError = "Die biometrische Anmeldung ist nicht verfügbar. Bitte gib dein Passwort ein.";
         }
         finally
         {
@@ -557,21 +592,22 @@ public class DataVaultPageViewModel : INotifyPropertyChanged
         });
     }
 
-    private async void OnVaultEntriesChanged(DataVaultService sender)
+    private void OnVaultEntriesChanged(DataVaultService sender)
     {
-        if (!_isListening) return;
-        try
+        // Service notifications can arrive on a worker thread while the page is closing.
+        var generation = Interlocked.Read(ref _lifecycleGeneration);
+        MainThread.BeginInvokeOnMainThread(() => RefreshAfterChange(generation));
+    }
+
+    private void RefreshAfterChange(long generation)
+    {
+        if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
+        if (IsBusy)
         {
-            await EnsureAccessStateAsync();
-            if (_isListening && IsUnlocked)
-            {
-                await ReloadAsync();
-            }
+            _pendingRefreshGeneration = generation;
+            return;
         }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Fehler beim Aktualisieren des Datentresors: {ex}");
-        }
+        _ = HasActiveSession ? ReloadAsync() : InitializeAsync();
     }
 
     private void UpdateCommandStates()

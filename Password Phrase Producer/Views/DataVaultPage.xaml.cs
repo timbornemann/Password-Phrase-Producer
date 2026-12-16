@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using CommunityToolkit.Maui.Views;
 using CommunityToolkit.Maui.Storage;
@@ -12,6 +11,7 @@ using Microsoft.Maui.ApplicationModel.DataTransfer;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Storage;
 using Password_Phrase_Producer.Models;
+using Password_Phrase_Producer.Services.Vault;
 using Password_Phrase_Producer.ViewModels;
 using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Views.Dialogs;
@@ -27,6 +27,7 @@ public partial class DataVaultPage : ContentPage
     private readonly IRecoveryQuestionsService _recoveryQuestions;
     private Microsoft.Maui.Dispatching.IDispatcherTimer? _lockoutTimer;
     private bool _refreshingLockout;
+    private long _appearance;
     private int _modalDepth;
 
     public DataVaultPage(DataVaultPageViewModel viewModel, IUnlockAttemptGate attemptGate,
@@ -71,9 +72,13 @@ public partial class DataVaultPage : ContentPage
             return;
         }
 
+        var appearance = ++_appearance;
+        _lockoutTimer?.Stop();
         _viewModel.Activate();
         await _viewModel.InitializeAsync();
+        if (appearance != _appearance) return;
         await RefreshLockoutAsync();
+        if (appearance != _appearance) return;
         _lockoutTimer = Dispatcher.CreateTimer();
         _lockoutTimer.Interval = TimeSpan.FromSeconds(1);
         _lockoutTimer.Tick += async (_, _) => await RefreshLockoutAsync();
@@ -89,8 +94,9 @@ public partial class DataVaultPage : ContentPage
             return;
         }
 
+        _appearance++;
         _lockoutTimer?.Stop();
-
+        _lockoutTimer = null;
         _viewModel.Deactivate();
     }
 
@@ -103,12 +109,16 @@ public partial class DataVaultPage : ContentPage
             await page.WaitForCloseAsync();
             await RefreshLockoutAsync();
         }
-        catch (Exception ex) { AttemptStatusLabel.Text = ex.Message; }
+        catch (Exception)
+        {
+            AttemptStatusLabel.Text = "Der Notzugang konnte nicht geöffnet werden.";
+        }
     }
 
     private async Task RefreshLockoutAsync()
     {
         if (_refreshingLockout) return;
+        var appearance = _appearance;
         _refreshingLockout = true;
         try
         {
@@ -121,19 +131,22 @@ public partial class DataVaultPage : ContentPage
                 return;
             }
             var status = await _attemptGate.GetStatusAsync(ProtectedAccess.DataVault);
+            var canRecover = status.CanUseRecovery && await _recoveryQuestions.IsConfiguredAsync();
+            if (appearance != _appearance || _viewModel.IsUnlocked || _viewModel.IsNewVault) return;
             AttemptStatusLabel.IsVisible = true;
             AttemptStatusLabel.Text = status.IsLocked
                 ? $"Gesperrt für {FormatLockout(status.LockedUntil!.Value)}"
                 : $"Noch {status.PasswordAttemptsRemaining} Passwort{(status.PasswordAttemptsRemaining == 1 ? "versuch" : "versuche")}";
             UnlockButton.IsEnabled = VaultPasswordEntry.IsEnabled = !status.IsLocked;
             BiometricUnlockButton.IsEnabled = status.CanUseBiometrics;
-            RecoveryButton.IsVisible = status.CanUseRecovery && await _recoveryQuestions.IsConfiguredAsync();
+            RecoveryButton.IsVisible = canRecover;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
+            if (appearance != _appearance || _viewModel.IsUnlocked || _viewModel.IsNewVault) return;
             UnlockButton.IsEnabled = VaultPasswordEntry.IsEnabled = BiometricUnlockButton.IsEnabled = false;
             AttemptStatusLabel.IsVisible = true;
-            AttemptStatusLabel.Text = ex.Message;
+            AttemptStatusLabel.Text = "Der Sperrstatus konnte nicht geprüft werden.";
             RecoveryButton.IsVisible = false;
         }
         finally { _refreshingLockout = false; }
@@ -165,20 +178,22 @@ public partial class DataVaultPage : ContentPage
             return;
         }
 
-        BeginModalInteraction();
+        if (!_viewModel.HasActiveSession || _modalDepth > 0) return;
+        var appearance = _appearance;
+        bool editRequested;
         try
         {
-            var editRequested = await VaultEntryDetailPage.ShowAsync(Navigation, entry);
-            if (editRequested)
-            {
-                var editable = entry.Clone();
-                await ShowEditorAsync(editable, "Eintrag bearbeiten");
-            }
+            editRequested = await ShowModalAsync(() => VaultEntryDetailPage.ShowAsync(Navigation, entry));
         }
-        finally
+        catch (Exception ex)
         {
-            EndModalInteraction();
+            Debug.WriteLine($"Detailansicht konnte nicht geöffnet werden: {ex.GetType().Name}");
+            await ShowEntryErrorAsync(appearance, "Eintrag nicht verfügbar",
+                "Die Detailansicht konnte nicht geöffnet werden.");
+            return;
         }
+        if (editRequested && appearance == _appearance && _viewModel.HasActiveSession)
+            await ShowEditorAsync(entry.Clone(), "Eintrag bearbeiten");
     }
 
     private async void OnEditEntryTapped(object? sender, TappedEventArgs e)
@@ -199,14 +214,23 @@ public partial class DataVaultPage : ContentPage
             return;
         }
 
-        var popup = new ConfirmationPopup("Eintrag löschen", $"Soll der Eintrag '{entry.Label}' gelöscht werden?", "Löschen", "Abbrechen", true);
-        var result = await this.ShowPopupAsync(popup);
-        if (result is not bool confirm || !confirm)
+        if (!_viewModel.HasActiveSession || _modalDepth > 0) return;
+        var appearance = _appearance;
+        try
         {
-            return;
+            var popup = new ConfirmationPopup("Eintrag löschen",
+                $"Soll der Eintrag '{entry.Label}' gelöscht werden?", "Löschen", "Abbrechen", true);
+            if (await ShowModalAsync(() => this.ShowPopupAsync(popup)) is not true ||
+                appearance != _appearance || !_viewModel.HasActiveSession)
+                return;
+            await _viewModel.DeleteEntryAsync(entry);
         }
-
-        await _viewModel.DeleteEntryAsync(entry);
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Löschen fehlgeschlagen: {ex.GetType().Name}");
+            await ShowEntryErrorAsync(appearance, "Löschen fehlgeschlagen",
+                "Prüfe den aktuellen Eintrag und die Verbindung zur Synchronisationsdatei.");
+        }
     }
 
     private async void OnOpenUrl(object? sender, TappedEventArgs e)
@@ -228,9 +252,10 @@ public partial class DataVaultPage : ContentPage
         {
             await Launcher.OpenAsync(url);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            await DisplayAlert("Fehler", $"Die URL konnte nicht geöffnet werden: {ex.Message}", "OK");
+            if (_viewModel.HasActiveSession)
+                await DisplayAlert("Fehler", "Die URL konnte nicht geöffnet werden.", "OK");
         }
     }
 
@@ -244,106 +269,33 @@ public partial class DataVaultPage : ContentPage
 
     private async Task ShowEditorAsync(PasswordVaultEntry entry, string title)
     {
-        BeginModalInteraction();
+        if (!_viewModel.HasActiveSession || _modalDepth > 0) return;
+        var appearance = _appearance;
+        VaultEntryEditorResult? result;
         try
         {
-            VaultEntryEditorResult? result;
-            try
-            {
-                result = await VaultEntryEditorPage.ShowAsync(Navigation, entry, title, _viewModel.AvailableCategories);
-            }
-            catch (InvalidOperationException ex)
-            {
-                Debug.WriteLine($"[DataVaultPage] Editor konnte nicht geöffnet werden: {ex}");
-
-                var message = BuildEditorErrorMessage("Der Editor konnte nicht geöffnet werden.", ex);
-                await DisplayAlert("Editor nicht verfügbar", message, "OK");
-                return;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[DataVaultPage] Unerwarteter Fehler beim Öffnen des Editors: {ex}");
-
-                var message = BuildEditorErrorMessage("Beim Öffnen des Editors ist ein unerwarteter Fehler aufgetreten.", ex);
-                await DisplayAlert("Fehler", message, "OK");
-                return;
-            }
-
-            if (result is null)
-            {
-                return;
-            }
-
-            try
-            {
-                await _viewModel.SaveEntryAsync(result.Entry);
-            }
-            catch (Exception ex)
-            {
-                await DisplayAlert("Fehler", $"Der Eintrag konnte nicht gespeichert werden: {ex.Message}", "OK");
-            }
+            result = await ShowModalAsync(() => VaultEntryEditorPage.ShowAsync(Navigation, entry, title, _viewModel.AvailableCategories));
         }
-        finally
+        catch (Exception ex)
         {
-            EndModalInteraction();
+            Debug.WriteLine($"Editor konnte nicht geöffnet werden: {ex.GetType().Name}");
+            await ShowEntryErrorAsync(appearance, "Editor nicht verfügbar",
+                "Der Eintrag konnte nicht zum Bearbeiten geöffnet werden.");
+            return;
         }
-    }
 
-    private static string BuildEditorErrorMessage(string headline, Exception exception)
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine(headline);
-        builder.AppendLine();
-        builder.Append("Fehlertyp: ")
-            .AppendLine(exception.GetType().FullName);
-        builder.Append("Fehlermeldung: ")
-            .AppendLine(exception.Message);
-
-        if (exception.InnerException is not null)
+        if (result is null || appearance != _appearance || !_viewModel.HasActiveSession) return;
+        try
         {
-            builder.AppendLine()
-                .AppendLine("Innere Ausnahme:")
-                .AppendLine(exception.InnerException.ToString());
+            await _viewModel.SaveEntryAsync(result.Entry);
         }
-
-        if (exception.Data is { Count: > 0 } && exception.Data.Contains("NavigationDiagnostics"))
+        catch (Exception ex)
         {
-            if (exception.Data["NavigationDiagnostics"] is string diagnostics && !string.IsNullOrWhiteSpace(diagnostics))
-            {
-                builder.AppendLine()
-                    .AppendLine("Navigationsdiagnose:")
-                    .AppendLine(diagnostics);
-            }
+            Debug.WriteLine($"Speichern fehlgeschlagen: {ex.GetType().Name}");
+            await ShowEntryErrorAsync(appearance, "Speichern fehlgeschlagen", ex is VaultEntryConflictException
+                ? "Der Eintrag wurde inzwischen geändert oder gelöscht. Bitte öffne ihn erneut."
+                : "Der Eintrag konnte nicht gespeichert werden. Prüfe den Tresor und die Synchronisation.");
         }
-
-        if (!string.IsNullOrWhiteSpace(exception.StackTrace))
-        {
-            builder.AppendLine()
-                .AppendLine("Stacktrace:")
-                .AppendLine(TrimStackTrace(exception.StackTrace));
-        }
-
-        return builder.ToString();
-    }
-
-    private static string TrimStackTrace(string? stackTrace)
-    {
-        if (string.IsNullOrWhiteSpace(stackTrace))
-        {
-            return string.Empty;
-        }
-
-        var lines = stackTrace.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        const int maxLines = 12;
-
-        if (lines.Length <= maxLines)
-        {
-            return string.Join(Environment.NewLine, lines);
-        }
-
-        var trimmed = lines.Take(maxLines).ToList();
-        trimmed.Add("…");
-        return string.Join(Environment.NewLine, trimmed);
     }
 
     private async void OnCopyPasswordTapped(object? sender, TappedEventArgs e)
@@ -702,7 +654,9 @@ public partial class DataVaultPage : ContentPage
         }
         catch (Exception ex)
         {
-            await DisplayAlert("Fehler", $"Das Master-Passwort konnte nicht geändert werden: {ex.Message}", "OK");
+            await DisplayAlert("Fehler", ex is UnauthorizedAccessException
+                ? "Das bisherige Master-Passwort ist falsch oder der Tresor ist gesperrt."
+                : "Die Änderung des Master-Passworts konnte nicht bestätigt werden.", "OK");
         }
     }
 
@@ -736,6 +690,21 @@ public partial class DataVaultPage : ContentPage
         }
     }
 
+    // Only the visible dialog suspends locking on navigation. Saving may outlive this page.
+    private async Task<T> ShowModalAsync<T>(Func<Task<T>> show)
+    {
+        BeginModalInteraction();
+        try { return await show(); }
+        finally { EndModalInteraction(); }
+    }
+
+    private async Task ShowEntryErrorAsync(long appearance, string title, string message)
+    {
+        if (appearance != _appearance || !_viewModel.HasActiveSession || _modalDepth > 0) return;
+        try { await ShowModalAsync(() => this.ShowPopupAsync(new MessagePopup(title, message))); }
+        catch (Exception ex) { Debug.WriteLine($"Dialog konnte nicht geöffnet werden: {ex.GetType().Name}"); }
+    }
+
     private void BeginModalInteraction()
         => _modalDepth++;
 
@@ -753,9 +722,9 @@ public partial class DataVaultPage : ContentPage
         {
             await action();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            await DisplayAlert("Fehler", ex.Message, "OK");
+            await DisplayAlert("Fehler", "Die Aktion konnte nicht abgeschlossen werden.", "OK");
         }
     }
 
