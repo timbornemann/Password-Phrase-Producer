@@ -16,7 +16,7 @@ public partial class ModeHostPage : ContentPage
         ContentHost.Content = new PasswordGeneratorHostView(contentView);
     }
 
-    private async void OnBackTapped(object? sender, TappedEventArgs e)
+    private async void OnBackRequested(object? sender, EventArgs e)
     {
         ClearAllInputFields();
         await NavigateBackAsync();

@@ -19,7 +19,8 @@ public sealed class PasswordGenerationPickerPage : ContentPage
         Shell.SetNavBarIsVisible(this, false);
         _vault = vault;
         BackgroundColor = Color.FromArgb("#0D1013");
-        var back = new Button { Text = "Zurück", BackgroundColor = Colors.Transparent, TextColor = Color.FromArgb("#A9BBC9") };
+        var back = new ImageButton();
+        back.SetDynamicResource(StyleProperty, "HeaderBackButtonStyle");
         back.Clicked += (_, _) => Back();
         var close = new Button { Text = "Abbrechen", BackgroundColor = Colors.Transparent, TextColor = Color.FromArgb("#A9BBC9") };
         close.Clicked += (_, _) => _result.TrySetResult(null);

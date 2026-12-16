@@ -91,28 +91,8 @@
                 </Border>
 
                 <!-- Back Button -->
-                <Border
-                    Grid.Column="3"
-                    WidthRequest="40"
-                    HeightRequest="40"
-                    BackgroundColor="Transparent"
-                    StrokeThickness="0"
-                    HorizontalOptions="End"
-                    VerticalOptions="Center">
-                    <Border.StrokeShape>
-                        <RoundRectangle CornerRadius="4" />
-                    </Border.StrokeShape>
-                    <Border.GestureRecognizers>
-                        <TapGestureRecognizer Tapped="OnBackTapped" />
-                    </Border.GestureRecognizers>
-                    <Image
-                        Source="chevronright.png"
-                        WidthRequest="18"
-                        HeightRequest="18"
-                        HorizontalOptions="Center"
-                        VerticalOptions="Center"
-                        Rotation="180" />
-                </Border>
+                <ImageButton Grid.Column="3" Style="{StaticResource HeaderBackButtonStyle}"
+                             Clicked="OnBackRequested" />
             </Grid>
 
             <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">

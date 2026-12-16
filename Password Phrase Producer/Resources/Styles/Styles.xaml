@@ -130,6 +130,27 @@
         </Setter>
     </Style>
 
+    <Style x:Key="HeaderBackButtonStyle" TargetType="ImageButton">
+        <Setter Property="Source" Value="chevronleft.png" />
+        <Setter Property="Aspect" Value="AspectFit" />
+        <Setter Property="WidthRequest" Value="40" />
+        <Setter Property="HeightRequest" Value="40" />
+        <Setter Property="Padding" Value="9" />
+        <Setter Property="VerticalOptions" Value="Center" />
+        <Setter Property="HorizontalOptions" Value="Center" />
+        <Setter Property="BackgroundColor" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="SemanticProperties.Description" Value="Zurück" />
+        <Setter Property="ToolTipProperties.Text" Value="Zurück" />
+    </Style>
+
+    <Style x:Key="InlineBackChevronStyle" TargetType="Image">
+        <Setter Property="Source" Value="chevronleft.png" />
+        <Setter Property="WidthRequest" Value="15" />
+        <Setter Property="HeightRequest" Value="15" />
+        <Setter Property="VerticalOptions" Value="Center" />
+    </Style>
+
     <Style TargetType="Label">
         <Setter Property="TextColor" Value="{StaticResource TextPrimary}" />
         <Setter Property="BackgroundColor" Value="Transparent" />

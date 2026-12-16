@@ -57,28 +57,8 @@
             </VerticalStackLayout>
 
             <!-- Back Button -->
-            <Border
-                Grid.Column="2"
-                WidthRequest="40"
-                HeightRequest="40"
-                BackgroundColor="Transparent"
-                StrokeThickness="0"
-                HorizontalOptions="End"
-                VerticalOptions="Center">
-                <Border.StrokeShape>
-                    <RoundRectangle CornerRadius="4" />
-                </Border.StrokeShape>
-                <Border.GestureRecognizers>
-                    <TapGestureRecognizer Tapped="OnBackTapped" />
-                </Border.GestureRecognizers>
-                <Image
-                    Source="chevronright.png"
-                    WidthRequest="18"
-                    HeightRequest="18"
-                    HorizontalOptions="Center"
-                    VerticalOptions="Center"
-                    Rotation="0" />
-            </Border>
+            <ImageButton Grid.Column="2" Style="{StaticResource HeaderBackButtonStyle}"
+                         Clicked="OnBackRequested" />
         </Grid>
 
         <ScrollView x:Name="SettingsScroll" Grid.Row="1">

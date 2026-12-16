@@ -21,26 +21,8 @@
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" VerticalOptions="Center">
 
                 <!-- Back/Close Button -->
-                <Border
-                    WidthRequest="40"
-                    HeightRequest="40"
-                    BackgroundColor="Transparent"
-                    StrokeThickness="0"
-                    VerticalOptions="Center">
-                    <Border.StrokeShape>
-                        <RoundRectangle CornerRadius="4" />
-                    </Border.StrokeShape>
-                    <Border.GestureRecognizers>
-                        <TapGestureRecognizer Tapped="OnCloseClicked" />
-                    </Border.GestureRecognizers>
-                    <Image
-                        Source="chevronright.png"
-                        WidthRequest="18"
-                        HeightRequest="18"
-                        HorizontalOptions="Center"
-                        VerticalOptions="Center"
-                        Rotation="180" />
-                </Border>
+                <ImageButton Style="{StaticResource HeaderBackButtonStyle}"
+                             Clicked="OnCloseClicked" />
 
                 <Label
                     x:Name="HeaderLabel"

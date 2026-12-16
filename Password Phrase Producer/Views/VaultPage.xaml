@@ -89,28 +89,8 @@
                     </Border>
 
                     <!-- Back Button -->
-                    <Border
-                        Grid.Column="3"
-                        WidthRequest="40"
-                        HeightRequest="40"
-                        BackgroundColor="Transparent"
-                        StrokeThickness="0"
-                        HorizontalOptions="End"
-                        VerticalOptions="Center">
-                        <Border.StrokeShape>
-                            <RoundRectangle CornerRadius="4" />
-                        </Border.StrokeShape>
-                        <Border.GestureRecognizers>
-                            <TapGestureRecognizer Tapped="OnBackTapped" />
-                        </Border.GestureRecognizers>
-                        <Image
-                            Source="chevronright.png"
-                            WidthRequest="18"
-                            HeightRequest="18"
-                            HorizontalOptions="Center"
-                            VerticalOptions="Center"
-                            Rotation="180" />
-                    </Border>
+                    <ImageButton Grid.Column="3" Style="{StaticResource HeaderBackButtonStyle}"
+                                 Clicked="OnBackRequested" />
                 </Grid>
 
                 <!-- Search and Filter Bar -->
@@ -612,15 +592,10 @@
                             <RoundRectangle CornerRadius="4" />
                         </Border.StrokeShape>
                         <Border.GestureRecognizers>
-                            <TapGestureRecognizer Tapped="OnBackTapped" />
+                            <TapGestureRecognizer Tapped="OnBackRequested" />
                         </Border.GestureRecognizers>
                         <HorizontalStackLayout Spacing="5" VerticalOptions="Center">
-                            <Image
-                                Source="chevronright.png"
-                                WidthRequest="12"
-                                HeightRequest="12"
-                                VerticalOptions="Center"
-                                Rotation="180" />
+                            <Image Style="{StaticResource InlineBackChevronStyle}" />
                             <Label
                                 Text="Zurück"
                                 FontSize="12"

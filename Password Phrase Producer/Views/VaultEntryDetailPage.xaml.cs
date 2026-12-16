@@ -66,8 +66,6 @@ public partial class VaultEntryDetailPage : ContentPage
         _resultSource.TrySetResult(edit);
     }
 
-    private void OnCloseTapped(object? sender, TappedEventArgs e) => Finish();
-
     private void OnCloseClicked(object? sender, EventArgs e) => Finish();
 
     private void OnEditTapped(object? sender, TappedEventArgs e)

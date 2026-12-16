@@ -17,7 +17,7 @@ public partial class GenerationMethodsPage : ContentPage
         Shell.Current.FlyoutIsPresented = true;
     }
 
-    private async void OnBackTapped(object? sender, EventArgs e)
+    private async void OnBackRequested(object? sender, EventArgs e)
     {
         await Shell.Current.GoToAsync("//home");
     }

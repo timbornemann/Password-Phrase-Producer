@@ -275,7 +275,7 @@ public partial class SettingsPage : ContentPage
         _viewModel.Deactivate();
     }
 
-    private async void OnBackTapped(object? sender, TappedEventArgs e)
+    private async void OnBackRequested(object? sender, EventArgs e)
     {
         if (Shell.Current is not null)
         {

@@ -393,7 +393,7 @@ public partial class VaultPage : ContentPage
         }
     }
 
-    private async void OnBackTapped(object? sender, TappedEventArgs e)
+    private async void OnBackRequested(object? sender, EventArgs e)
     {
         if (Shell.Current is not null)
         {
