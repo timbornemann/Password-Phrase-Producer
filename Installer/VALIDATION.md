@@ -48,8 +48,13 @@ required before production acceptance. Follow the checklist in [UPDATES.md](UPDA
 
 An isolated Android API 37 / 16 KB AVD was created without using the existing personal AVD. The installed emulator
 36.5.11 did not reach an online/boot-completed state during the smoke-test attempt, so no runtime result is claimed.
-The pre-existing SkiaSharp.NativeAssets.Android 2.88.8 dependency also emits XA0141 for 16 KB page alignment during
-Android publish. Validation on 16 KB devices, and any necessary graphics dependency upgrade, remains open.
+The original build with SkiaSharp.NativeAssets.Android 2.88.8 emitted XA0141 for 16 KB page alignment.
+
+### Android alignment check on 2026-12-16
+
+The Debug APK built with SkiaSharp 3.119.4 passed `zipalign -c -P 16 -v 4`. All 13 native libraries per
+architecture (arm64-v8a and x86_64) passed the ELF load segment alignment check. The Android build no longer
+emits XA0141. Repeat the checks on the final release package and verify QR image imports on a 16 KB device.
 
 Permanent signing secrets are configured in GitHub. Encrypted local recovery material is outside the repository
 at `%LOCALAPPDATA%\PasswordPhraseProducerSigning`; protect an independent offline backup and retain recovery

@@ -62,10 +62,11 @@ public static class QrImageLoader
         // down and keeps QR codes with transparent background readable.
         using var target = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(target))
-        using (var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true })
+        using (var image = SKImage.FromBitmap(source))
         {
             canvas.Clear(SKColors.White);
-            canvas.DrawBitmap(source, new SKRect(0, 0, width, height), paint);
+            var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Nearest);
+            canvas.DrawImage(image, new SKRect(0, 0, width, height), sampling);
         }
 
         return QrCodeDecoder.FromRgba32(target.GetPixelSpan(), width, height, target.RowBytes, isBgra: false);
