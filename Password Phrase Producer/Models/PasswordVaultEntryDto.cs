@@ -14,6 +14,8 @@ public class PasswordVaultEntryDto
 
     public string PreviousPassword { get; set; } = string.Empty;
 
+    public string[] BackupCodes { get; set; } = [];
+
     public string Category { get; set; } = string.Empty;
 
     public string Url { get; set; } = string.Empty;
@@ -36,6 +38,7 @@ public class PasswordVaultEntryDto
             Password = entry.Password,
             PendingPassword = entry.PendingPassword,
             PreviousPassword = entry.PreviousPassword,
+            BackupCodes = entry.IsDeleted ? [] : BackupCodeList.Normalize(entry.BackupCodes),
             Category = entry.Category,
             Url = entry.Url,
             Notes = entry.Notes,
@@ -56,6 +59,7 @@ public class PasswordVaultEntryDto
             Password = Password ?? string.Empty,
             PendingPassword = PendingPassword ?? string.Empty,
             PreviousPassword = PreviousPassword ?? string.Empty,
+            BackupCodes = IsDeleted ? [] : BackupCodeList.Normalize(BackupCodes),
             Category = Category,
             Url = Url,
             Notes = Notes,

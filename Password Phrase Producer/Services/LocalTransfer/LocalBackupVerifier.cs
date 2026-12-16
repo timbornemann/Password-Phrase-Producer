@@ -39,7 +39,7 @@ internal static class LocalBackupVerifier
                 var snapshot = PasswordVaultSnapshotCodec.Read(bytes, Options);
                 if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
                 foreach (var entry in snapshot.Entries) _ = entry.ToModel();
-            });
+            }, passwordVault: true);
         if (backup.DataVault is not null)
             BackupInput.VerifyDecryptable(backup.DataVault, phrase, bytes =>
             {

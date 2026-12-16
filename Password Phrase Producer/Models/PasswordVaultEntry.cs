@@ -14,6 +14,7 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     private string _password = string.Empty;
     private string _pendingPassword = string.Empty;
     private string _previousPassword = string.Empty;
+    private string[] _backupCodes = [];
     private string _category = string.Empty;
     private string _url = string.Empty;
     private string _notes = string.Empty;
@@ -59,6 +60,12 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     {
         get => _previousPassword;
         set => SetProperty(ref _previousPassword, value ?? string.Empty);
+    }
+
+    public string[] BackupCodes
+    {
+        get => _backupCodes;
+        set => SetProperty(ref _backupCodes, value ?? []);
     }
 
     public string Category
@@ -134,6 +141,7 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
             Password = Password,
             PendingPassword = PendingPassword,
             PreviousPassword = PreviousPassword,
+            BackupCodes = [.. BackupCodes],
             Category = Category,
             Url = Url,
             Notes = Notes,

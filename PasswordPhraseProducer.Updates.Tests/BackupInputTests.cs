@@ -40,6 +40,17 @@ public sealed class BackupInputTests
     }
 
     [Fact]
+    public void OnlyThePasswordVaultAcceptsBackupCodeSnapshots()
+    {
+        const string password = "backup password";
+        var backup = EncryptSnapshot(password, """{"schemaVersion":3,"entries":{"items":[{"backupCodes":["000 123"]}]}}""");
+        BackupInput.VerifyDecryptable(backup, password, passwordVault: true);
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, password));
+        var unknown = EncryptSnapshot(password, """{"schemaVersion":4,"entries":{"items":[]}}""");
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(unknown, password, passwordVault: true));
+    }
+
+    [Fact]
     public void PreflightVerifiesPasswordCipherAndSnapshot()
     {
         const string password = "backup password";

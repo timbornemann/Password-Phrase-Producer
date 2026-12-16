@@ -7,8 +7,10 @@ namespace Password_Phrase_Producer.Services.Storage;
 internal static class PasswordVaultSnapshotCodec
 {
     internal static byte[] Write(PasswordVaultSnapshotDto snapshot, JsonSerializerOptions options)
-        => JsonSerializer.SerializeToUtf8Bytes(new SnapshotV2
+        => JsonSerializer.SerializeToUtf8Bytes(new VersionedSnapshot
         {
+            // Version 2 readers would silently drop a new field on the next save.
+            SchemaVersion = snapshot.Entries.Any(entry => entry.BackupCodes is { Length: > 0 }) ? 3 : 2,
             Entries = new EntryCollection { Items = snapshot.Entries },
             ExportedAt = snapshot.ExportedAt
         }, options);
@@ -21,7 +23,7 @@ internal static class PasswordVaultSnapshotCodec
             throw new InvalidDataException("Der Passwort-Tresor enthält keinen gültigen Snapshot.");
         if (root.TryGetProperty("schemaVersion", out var version))
         {
-            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 2)
+            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (2 or 3))
                 throw new InvalidDataException("Dieser Passwort-Tresor benötigt eine neuere App-Version.");
             if (entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
                 throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
@@ -39,9 +41,9 @@ internal static class PasswordVaultSnapshotCodec
         };
     }
 
-    private sealed class SnapshotV2
+    private sealed class VersionedSnapshot
     {
-        public int SchemaVersion { get; set; } = 2;
+        public int SchemaVersion { get; set; }
         public EntryCollection Entries { get; set; } = new();
         public DateTimeOffset ExportedAt { get; set; }
     }

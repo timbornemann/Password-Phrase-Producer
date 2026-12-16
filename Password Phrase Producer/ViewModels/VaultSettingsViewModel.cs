@@ -1025,7 +1025,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             var snapshot = PasswordVaultSnapshotCodec.Read(bytes, _jsonOptions);
             if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
             foreach (var entry in snapshot.Entries) _ = entry.ToModel();
-        });
+        }, passwordVault: true);
         cancellationToken.ThrowIfCancellationRequested();
         if (backup.DataVault is not null) BackupInput.VerifyDecryptable(backup.DataVault, filePassword, bytes =>
         {

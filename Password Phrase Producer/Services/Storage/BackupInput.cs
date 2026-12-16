@@ -51,7 +51,8 @@ internal static class BackupInput
         }
     }
 
-    internal static void VerifyDecryptable(PortableBackupDto backup, string password, Action<byte[]>? validateSnapshot = null)
+    internal static void VerifyDecryptable(PortableBackupDto backup, string password,
+        Action<byte[]>? validateSnapshot = null, bool passwordVault = false)
     {
         var validated = Validate(backup);
         var key = Rfc2898DeriveBytes.Pbkdf2(password, validated.Salt, backup.Iterations,
@@ -74,7 +75,8 @@ internal static class BackupInput
                 throw new InvalidDataException("Die Sicherungsdatei enthält keinen gültigen Snapshot.");
             if (root.TryGetProperty("schemaVersion", out var schema))
             {
-                if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 2 ||
+                if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) ||
+                    !(version == 2 || passwordVault && version == 3) ||
                     entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
                     throw new InvalidDataException("Die Sicherungsdatei enthält ein nicht unterstütztes Snapshot-Format.");
             }

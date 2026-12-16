@@ -670,6 +670,7 @@ public class PasswordVaultService
                 }
                 EnsureUnlocked();
                 var entry = mutate(current);
+                entry.BackupCodes = BackupCodeList.Normalize(entry.BackupCodes);
                 if (entry.Id == Guid.Empty)
                 {
                     entry.Id = Guid.NewGuid();
@@ -737,6 +738,7 @@ public class PasswordVaultService
                 if (entry != null)
                 {
                     entry.IsDeleted = true;
+                    entry.BackupCodes = [];
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
                     await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 }

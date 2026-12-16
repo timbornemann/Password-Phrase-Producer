@@ -74,6 +74,49 @@ public sealed class PasswordChangeWorkflowTests
     }
 
     [Fact]
+    public void BackupCodeEditsDoNotMutateTheOriginalOrItsSnapshot()
+    {
+        var saved = new PasswordVaultEntry { BackupCodes = ["0001-AB", "0002-XY"] };
+        var draft = saved.Clone();
+        var dto = PasswordVaultEntryDto.FromModel(saved);
+        var restored = dto.ToModel();
+        Assert.True(PasswordEntrySetComparer.AreEquivalent([saved], [restored]));
+        draft.BackupCodes[0] = "0001-ab";
+        Assert.False(PasswordEntrySetComparer.AreEquivalent([saved], [draft]));
+        Array.Reverse(restored.BackupCodes);
+        Assert.False(PasswordEntrySetComparer.AreEquivalent([saved], [restored]));
+        dto.BackupCodes[0] = "replaced";
+        Assert.Equal("0001-AB", saved.BackupCodes[0]);
+        Assert.Equal("0001-AB", restored.BackupCodes[1]);
+        saved.IsDeleted = true;
+        Assert.Empty(PasswordVaultEntryDto.FromModel(saved).BackupCodes);
+        dto.IsDeleted = true;
+        Assert.Empty(dto.ToModel().BackupCodes);
+    }
+
+    [Fact]
+    public void BackupCodesRequireAnUpdatedReaderOnlyWhenPresent()
+    {
+        var old = PasswordVaultSnapshotCodec.Read("""{"entries":[{"password":"legacy"}]}"""u8.ToArray(), Options);
+        var entry = Assert.Single(old.Entries).ToModel();
+        Assert.Empty(entry.BackupCodes);
+        var withoutCodes = PasswordVaultSnapshotCodec.Write(old, Options);
+        using var v2 = JsonDocument.Parse(withoutCodes);
+        Assert.Equal(2, v2.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Empty(Assert.Single(PasswordVaultSnapshotCodec.Read(withoutCodes, Options).Entries).ToModel().BackupCodes);
+
+        entry.BackupCodes = ["0001-AB", "0002-XY"];
+        var withCodes = PasswordVaultSnapshotCodec.Write(new PasswordVaultSnapshotDto
+            { Entries = [PasswordVaultEntryDto.FromModel(entry)] }, Options);
+        using var v3 = JsonDocument.Parse(withCodes);
+        Assert.Equal(3, v3.RootElement.GetProperty("schemaVersion").GetInt32());
+        var read = Assert.Single(PasswordVaultSnapshotCodec.Read(withCodes, Options).Entries).ToModel();
+        Assert.Equal(entry.BackupCodes, read.BackupCodes);
+        var malformed = new PasswordVaultEntryDto { BackupCodes = [new string('x', BackupCodeList.MaxLength + 1)] };
+        Assert.Throws<InvalidDataException>(() => malformed.ToModel());
+    }
+
+    [Fact]
     public void LegacySnapshotsRemainReadableAndMalformedOrFutureSnapshotsAreRejected()
     {
         var old = PasswordVaultSnapshotCodec.Read("{\"entries\":[{\"password\":\"legacy\"}]}"u8.ToArray(), Options).Entries.Single().ToModel();
@@ -286,6 +329,65 @@ public sealed class PasswordChangeIntegrationTests
     }
 
     [Fact]
+    public async Task BackupCodesCanBeAddedLaterAndSurvivePasswordChangesAndOtherVaultSyncWrites()
+    {
+        using var f = await Fixture.CreateAsync();
+        var vault = await f.CreateVaultAsync("device", "master");
+        await f.Sync.ConfigureAsync("shared", "file password");
+        var saved = await vault.AddOrUpdateEntryAsync(new PasswordVaultEntry { Password = "current" });
+        var edit = saved.Clone();
+        edit.BackupCodes = Enumerable.Range(1, 10).Select(n => $"000-test-{n:D2}").ToArray();
+        var updated = await vault.AddOrUpdateEntryAsync(edit, expectedModifiedAt: saved.ModifiedAt);
+        Assert.Equal(saved.PasswordChangedAt, updated.PasswordChangedAt);
+        Assert.True(updated.ModifiedAt > saved.ModifiedAt);
+        await Assert.ThrowsAsync<VaultEntryConflictException>(() =>
+            vault.AddOrUpdateEntryAsync(saved, expectedModifiedAt: saved.ModifiedAt));
+
+        await f.Sync.SyncDataVaultAsync(new List<PasswordVaultEntry> { new() { FreeText = "note" } });
+        using (var stream = await f.Files.OpenReadAsync("shared"))
+        {
+            var json = await SyncFileReader.ReadJsonAsync(stream);
+            Assert.DoesNotContain(edit.BackupCodes[0], json);
+            Assert.Equal(3, JsonSerializer.Deserialize<SyncModels.ExternalVaultFile>(json, Options)!.Header.Version);
+        }
+        var remote = Assert.Single((await f.Sync.GetMergedPasswordVaultReadOnlyAsync([])).MergedEntries);
+        Assert.Equal(edit.BackupCodes, remote.BackupCodes);
+        await vault.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(updated, "next"),
+            expectedModifiedAt: updated.ModifiedAt, confirmPasswordChange: true);
+        await vault.ChangeMasterPasswordAsync("master", "replacement", false);
+        vault.Lock();
+        Assert.True(await vault.UnlockWithoutSyncAsync("replacement"));
+        var reopened = Assert.Single(await vault.GetEntriesAsync());
+        Assert.Equal("next", reopened.Password);
+        Assert.Equal(edit.BackupCodes, reopened.BackupCodes);
+        var file = await File.ReadAllBytesAsync(Path.Combine(f.Root, "device", "vault.json.enc"));
+        Assert.DoesNotContain(edit.BackupCodes[0], Encoding.UTF8.GetString(file));
+
+        await vault.DeleteEntryAsync(reopened.Id);
+        var deleted = Assert.Single((await f.Sync.GetMergedPasswordVaultReadOnlyAsync([])).MergedEntries);
+        Assert.True(deleted.IsDeleted);
+        Assert.Empty(deleted.BackupCodes);
+    }
+
+    [Fact]
+    public async Task BackupCodeSyncRejectsDowngradedFormatBeforeRewriting()
+    {
+        using var f = await Fixture.CreateAsync();
+        await f.Sync.ConfigureAsync("shared", "file password");
+        await f.Sync.SyncPasswordVaultAsync(new List<PasswordVaultEntry> { new() { BackupCodes = ["0001-AB"] } });
+        using var stream = await f.Files.OpenReadAsync("shared");
+        var file = JsonSerializer.Deserialize<SyncModels.ExternalVaultFile>(await SyncFileReader.ReadJsonAsync(stream), Options)!;
+        Assert.Equal(3, file.Header.Version);
+        file.Header.Version = 2;
+        var modified = JsonSerializer.SerializeToUtf8Bytes(file, Options);
+        await f.Files.WriteAllBytesAsync("shared", modified);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            f.Sync.SyncDataVaultAsync(new List<PasswordVaultEntry> { new() { FreeText = "note" } }));
+        using var after = await f.Files.OpenReadAsync("shared");
+        Assert.Equal(modified, ((MemoryStream)after).ToArray());
+    }
+
+    [Fact]
     public async Task LegacyLocalSnapshotMigratesOnSaveAndRemainsReadableWithLocalMasterPassword()
     {
         using var f = await Fixture.CreateAsync();
@@ -325,7 +427,8 @@ public sealed class PasswordChangeIntegrationTests
     {
         using var f = await Fixture.CreateAsync();
         var sender = await f.CreateVaultAsync("sender", "sender master");
-        var entry = await sender.AddOrUpdateEntryAsync(new PasswordVaultEntry { Label = "shared", Password = "first" });
+        var entry = await sender.AddOrUpdateEntryAsync(new PasswordVaultEntry
+            { Label = "shared", Password = "first", BackupCodes = ["0001-AB", "0002-XY"] });
         entry = await sender.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "current"), expectedModifiedAt: entry.ModifiedAt);
         entry = await sender.ApplyPasswordChangeAsync(entry.Id, entry.ModifiedAt, PasswordChangeAction.Confirm);
         entry = await sender.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "pending"), expectedModifiedAt: entry.ModifiedAt);
@@ -336,6 +439,7 @@ public sealed class PasswordChangeIntegrationTests
         var full = new FullBackupDto { PasswordVault = section };
         FullBackupIntegrity.Seal(full, phrase, Options);
         var backup = JsonSerializer.SerializeToUtf8Bytes(full, Options);
+        Assert.DoesNotContain("0001-AB", Encoding.UTF8.GetString(backup));
         var address = LocalTransferAddresses.Find().First();
         await using var transfer = LocalTransferProtocol.StartSend(address, phrase, backup, () => Task.FromResult(true));
         var received = await LocalTransferProtocol.ReceiveAsync(transfer.Ticket);
@@ -349,6 +453,7 @@ public sealed class PasswordChangeIntegrationTests
             if (existing)
             {
                 var localOld = entry.Clone(); localOld.Password = "local older"; localOld.PendingPassword = ""; localOld.PreviousPassword = "";
+                localOld.BackupCodes = [];
                 localOld.ModifiedAt = entry.ModifiedAt.AddDays(-1);
                 await receiver.MergeEntriesAsync([localOld, deleted]);
             }
@@ -359,6 +464,7 @@ public sealed class PasswordChangeIntegrationTests
             Assert.Equal("current", actual.Password);
             Assert.Equal("pending", actual.PendingPassword);
             Assert.Equal("first", actual.PreviousPassword);
+            Assert.Equal(new[] { "0001-AB", "0002-XY" }, actual.BackupCodes);
             Assert.Equal(entry.PasswordChangedAt, actual.PasswordChangedAt);
             receiver.Lock();
             Assert.False(await receiver.UnlockWithoutSyncAsync("sender master"));

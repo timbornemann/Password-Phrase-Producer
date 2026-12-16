@@ -609,7 +609,7 @@ public class SynchronizationService : ISynchronizationService
         var encryptedBytes = Convert.FromBase64String(file.CipherText);
         if (encryptedBytes.Length < 28) throw new InvalidDataException("Sync file content invalid (too short).");
 
-        var plainBytes = DecryptWithKey(encryptedBytes, key);
+        var plainBytes = DecryptWithKey(encryptedBytes, key, file.Header.Version);
         try
         {
             var content = JsonSerializer.Deserialize<ExternalVaultContent>(plainBytes, _jsonOptions)
@@ -642,7 +642,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header is null || header.Version is not (1 or 2) || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header is null || header.Version is not (1 or 2 or 3) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }
@@ -656,11 +656,11 @@ public class SynchronizationService : ISynchronizationService
 
     private async Task WriteVaultFileAsync(string path, ExternalVaultHeader header, ExternalVaultContent content, byte[] key)
     {
-        // Old clients reject v2 before they can discard the password lifecycle fields.
-        header.Version = 2;
+        // Even writes from another vault must keep older clients from dropping backup codes.
+        header.Version = content.PasswordVault.Any(entry => entry.BackupCodes is { Length: > 0 }) ? 3 : 2;
         var plainBytes = JsonSerializer.SerializeToUtf8Bytes(content, _jsonOptions);
         byte[] encryptedBytes;
-        try { encryptedBytes = EncryptWithKey(plainBytes, key); }
+        try { encryptedBytes = EncryptWithKey(plainBytes, key, header.Version); }
         finally { CryptographicOperations.ZeroMemory(plainBytes); }
 
         var file = new ExternalVaultFile
@@ -697,14 +697,19 @@ public class SynchronizationService : ISynchronizationService
         return sha.ComputeHash(key);
     }
 
-    private static byte[] EncryptWithKey(byte[] data, byte[] key)
+    // The header is public. Authenticate the new format so relabeling it as v2 cannot
+    // trick a legacy client into reading entries and rewriting them without their codes.
+    private static ReadOnlySpan<byte> AssociatedData(int version) =>
+        version == 3 ? "PPP-Sync-v3"u8 : default;
+
+    private static byte[] EncryptWithKey(byte[] data, byte[] key, int version)
     {
         var nonce = RandomNumberGenerator.GetBytes(12);
         var cipher = new byte[data.Length];
         var tag = new byte[16];
 
         using var aes = new AesGcm(key, tag.Length);
-        aes.Encrypt(nonce, data, cipher, tag);
+        aes.Encrypt(nonce, data, cipher, tag, AssociatedData(version));
 
         var result = new byte[nonce.Length + cipher.Length + tag.Length];
         Buffer.BlockCopy(nonce, 0, result, 0, nonce.Length);
@@ -713,7 +718,7 @@ public class SynchronizationService : ISynchronizationService
         return result;
     }
 
-    private static byte[] DecryptWithKey(byte[] data, byte[] key)
+    private static byte[] DecryptWithKey(byte[] data, byte[] key, int version)
     {
         if (data.Length < 28) throw new ArgumentException("Invalid encrypted data");
 
@@ -730,7 +735,7 @@ public class SynchronizationService : ISynchronizationService
         try
         {
             using var aes = new AesGcm(key, 16);
-            aes.Decrypt(nonce, cipher, tag, plain);
+            aes.Decrypt(nonce, cipher, tag, plain, AssociatedData(version));
             return plain;
         }
         catch
