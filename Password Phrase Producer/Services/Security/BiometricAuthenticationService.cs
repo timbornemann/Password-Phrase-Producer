@@ -10,6 +10,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
     private const string AndroidKeyStore = "AndroidKeyStore";
     private const string KeyAlias = "PasswordPhraseProducerBiometricKey";
 
+    private static BiometricAuthenticationException Unavailable(string message) =>
+        new(BiometricAuthOutcome.Unavailable, message);
 
     public Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
@@ -51,10 +53,13 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         }
 
         var iv = cipher.GetIV();
+        if (iv is not { Length: 16 })
+            throw Unavailable("Android did not provide a valid AES initialization vector.");
         byte[] encrypted;
         try 
         {
-             encrypted = cipher.DoFinal(data);
+            encrypted = cipher.DoFinal(data)
+                ?? throw Unavailable("Android returned no encrypted data.");
         }
         catch (Java.Lang.Exception ex)
         {
@@ -102,7 +107,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
         try 
         {
-            return cipher.DoFinal(cipherText);
+            return cipher.DoFinal(cipherText)
+                ?? throw Unavailable("Android returned no decrypted data.");
         }
         catch (Java.Lang.Exception ex)
         {
@@ -138,6 +144,11 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             try 
             {
                 var executor = AndroidX.Core.Content.ContextCompat.GetMainExecutor(fragmentActivity);
+                if (executor is null)
+                {
+                    callback.FailUnavailable();
+                    return;
+                }
                 var prompt = new AndroidX.Biometric.BiometricPrompt(fragmentActivity, executor, callback);
                 callback.SetPrompt(prompt);
 
@@ -186,7 +197,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     private Javax.Crypto.Cipher GetCipher(Javax.Crypto.CipherMode mode, byte[]? iv = null)
     {
-        var keyStore = Java.Security.KeyStore.GetInstance(AndroidKeyStore);
+        var keyStore = Java.Security.KeyStore.GetInstance(AndroidKeyStore)
+            ?? throw Unavailable("Android KeyStore is unavailable.");
         keyStore.Load(null);
 
         if (!keyStore.ContainsAlias(KeyAlias))
@@ -198,8 +210,10 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             GenerateKey();
         }
 
-        var key = keyStore.GetKey(KeyAlias, null);
-        var cipher = Javax.Crypto.Cipher.GetInstance("AES/CBC/PKCS7Padding");
+        var key = keyStore.GetKey(KeyAlias, null)
+            ?? throw Unavailable("The biometric key is unavailable.");
+        var cipher = Javax.Crypto.Cipher.GetInstance("AES/CBC/PKCS7Padding")
+            ?? throw Unavailable("The biometric cipher is unavailable.");
 
         if (mode == Javax.Crypto.CipherMode.EncryptMode)
         {
@@ -207,7 +221,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         }
         else
         {
-            var ivSpec = new Javax.Crypto.Spec.IvParameterSpec(iv);
+            var ivSpec = new Javax.Crypto.Spec.IvParameterSpec(iv ?? throw new ArgumentNullException(nameof(iv)));
             cipher.Init(mode, key, ivSpec);
         }
 
@@ -216,7 +230,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     private void GenerateKey()
     {
-        var keyGenerator = Javax.Crypto.KeyGenerator.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmAes, AndroidKeyStore);
+        var keyGenerator = Javax.Crypto.KeyGenerator.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmAes, AndroidKeyStore)
+            ?? throw Unavailable("The biometric key generator is unavailable.");
         var builder = new Android.Security.Keystore.KeyGenParameterSpec.Builder(KeyAlias, 
              Android.Security.Keystore.KeyStorePurpose.Encrypt | Android.Security.Keystore.KeyStorePurpose.Decrypt)
              .SetBlockModes(Android.Security.Keystore.KeyProperties.BlockModeCbc)

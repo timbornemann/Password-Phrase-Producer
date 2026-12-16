@@ -40,7 +40,7 @@ public static class MauiProgram
             handler.PlatformView.CornerRadius = new Microsoft.UI.Xaml.CornerRadius(4);
             handler.PlatformView.Padding = new Microsoft.UI.Xaml.Thickness(12, 0, 12, 0);
 #elif ANDROID
-            var density = handler.PlatformView.Context.Resources?.DisplayMetrics?.Density ?? 1f;
+            var density = handler.PlatformView.Context?.Resources?.DisplayMetrics?.Density ?? 1f;
             var frame = new Android.Graphics.Drawables.GradientDrawable();
             frame.SetColor(Android.Graphics.Color.Rgb(32, 39, 46));
             frame.SetStroke(Math.Max(1, (int)Math.Round(density)), Android.Graphics.Color.Rgb(49, 59, 68));
@@ -66,7 +66,7 @@ public static class MauiProgram
             handler.PlatformView.CornerRadius = new Microsoft.UI.Xaml.CornerRadius(4);
             handler.PlatformView.Padding = new Microsoft.UI.Xaml.Thickness(12, 8, 12, 8);
 #elif ANDROID
-            var density = handler.PlatformView.Context.Resources?.DisplayMetrics?.Density ?? 1f;
+            var density = handler.PlatformView.Context?.Resources?.DisplayMetrics?.Density ?? 1f;
             var frame = new Android.Graphics.Drawables.GradientDrawable();
             frame.SetColor(Android.Graphics.Color.Rgb(32, 39, 46));
             frame.SetStroke(Math.Max(1, (int)Math.Round(density)), Android.Graphics.Color.Rgb(49, 59, 68));
