@@ -132,10 +132,10 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         _configureSyncCommand = new Command(async () => await ConfigureSyncAsync(), () => !IsSyncBusy);
         ConfigureSyncCommand = _configureSyncCommand;
         
-        _pickSyncFileCommand = new Command(async () => await PickSyncFileAsync(), () => !IsSyncBusy);
+        _pickSyncFileCommand = new Command(async () => await SelectSyncFileAsync(create: false), () => !IsSyncBusy);
         PickSyncFileCommand = _pickSyncFileCommand;
         
-        CreateSyncFileCommand = new Command(async () => await CreateSyncFileAsync(), () => !IsSyncBusy);
+        CreateSyncFileCommand = new Command(async () => await SelectSyncFileAsync(create: true), () => !IsSyncBusy);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -188,6 +188,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             {
                 _configureSyncCommand.ChangeCanExecute();
                 _pickSyncFileCommand.ChangeCanExecute();
+                if (CreateSyncFileCommand is Command create) create.ChangeCanExecute();
             }
         }
     }
@@ -1445,49 +1446,45 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task CreateSyncFileAsync()
+    private async Task SelectSyncFileAsync(bool create)
     {
+        if (IsSyncBusy || !_appLockService.IsUnlocked) return;
+        IsSyncBusy = true;
+        string? path;
         try
         {
-            var path = await _syncFileService.CreateAndPersistFileAsync("sync.vault");
-            if (!string.IsNullOrEmpty(path))
-            {
-                SyncPath = path;
-                var name = _syncFileService.GetDisplayName(path);
-                SyncStatusMessage = $"Datei erstellt: {name}. Bitte Passwort festlegen.";
-                SyncStatusColor = Colors.Orange;
-            }
-            else
-            {
-                 // Cancelled
-            }
+            path = create
+                ? await _syncFileService.CreateAndPersistFileAsync("sync.vault")
+                : await _syncFileService.PickAndPersistFileAsync();
+            if (string.IsNullOrEmpty(path)) return;
         }
+        catch (OperationCanceledException) { return; }
         catch (Exception ex)
         {
-            SyncStatusMessage = $"Fehler beim Erstellen: {ex.Message}";
-            SyncStatusColor = Colors.Red;
+            System.Diagnostics.Debug.WriteLine($"Sync-Dateiauswahl: {ex.GetType().Name}");
+            path = null;
         }
+        finally { IsSyncBusy = false; }
+
+        if (_appLockService.IsUnlocked)
+            ApplySyncSelection(path, create);
+        else if (Application.Current is App app)
+            app.PendingSyncSelection = (path, create);
     }
 
-    private async Task PickSyncFileAsync()
+    internal void ApplySyncSelection(string? path, bool created)
     {
-        try
+        if (path is null)
         {
-            var path = await _syncFileService.PickAndPersistFileAsync();
-            if (!string.IsNullOrEmpty(path))
-            {
-                SyncPath = path;
-                // Optional: Update status to show "Picked: Filename"
-                var name = _syncFileService.GetDisplayName(path);
-                SyncStatusMessage = $"Ausgewählt: {name}";
-                SyncStatusColor = Colors.Green;
-            }
-        }
-        catch (Exception ex)
-        {
-            SyncStatusMessage = $"Fehler bei Dateiauswahl: {ex.Message}";
+            SyncStatusMessage = "Kein dauerhafter Zugriff auf die Sync-Datei. Bitte wähle sie erneut aus.";
             SyncStatusColor = Colors.Red;
+            return;
         }
+
+        SyncPath = path;
+        var name = _syncFileService.GetDisplayName(path);
+        SyncStatusMessage = created ? $"Datei erstellt: {name}. Bitte Passwort festlegen." : $"Ausgewählt: {name}";
+        SyncStatusColor = created ? Colors.Orange : Colors.Green;
     }
 
     private async Task ConfigureSyncAsync()

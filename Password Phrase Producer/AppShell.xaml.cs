@@ -25,29 +25,34 @@ public partial class AppShell : Shell
 
         // Register settings route explicitly (not using DataTemplate)
         Routing.RegisterRoute("settings", typeof(SettingsPage));
-        Loaded += ResumeBackupImport;
+        Loaded += ResumeFileSelection;
 
         // Hide default flyout icon on all platforms - we use custom menu buttons
         SetValue(Shell.FlyoutIconProperty, null);
     }
 
-    private async void ResumeBackupImport(object? sender, EventArgs e)
+    private async void ResumeFileSelection(object? sender, EventArgs e)
     {
-        Loaded -= ResumeBackupImport;
-        if (Application.Current is not App app || app.Windows.FirstOrDefault()?.Page != this || app.PendingBackupImport is not { } file)
+        Loaded -= ResumeFileSelection;
+        if (Application.Current is not App app || app.Windows.FirstOrDefault()?.Page != this)
             return;
+        var file = app.PendingBackupImport;
+        var sync = app.PendingSyncSelection;
+        if (file is null && sync is null) return;
         app.PendingBackupImport = null;
+        app.PendingSyncSelection = null;
         try
         {
             await GoToAsync("//home/settings");
-            if (app.Windows.FirstOrDefault()?.Page == this && CurrentPage is SettingsPage settings)
-                await settings.ImportSelectedFileAsync(file);
+            if (app.Windows.FirstOrDefault()?.Page != this || CurrentPage is not SettingsPage settings) return;
+            if (file is not null) await settings.ImportSelectedFileAsync(file);
+            else if (sync is { } selection) settings.ApplySyncSelection(selection.Path, selection.Created);
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Import fortsetzen: {ex.GetType().Name}");
+            System.Diagnostics.Debug.WriteLine($"Dateiauswahl fortsetzen: {ex.GetType().Name}");
             if (app.Windows.FirstOrDefault()?.Page == this)
-                await DisplayAlert("Import unterbrochen", "Bitte wähle das Gesamtbackup erneut aus.", "OK");
+                await DisplayAlert("Dateiauswahl unterbrochen", "Bitte wähle die Datei erneut aus.", "OK");
         }
     }
 

@@ -59,6 +59,13 @@ public partial class SettingsPage : ContentPage
         ShowVaultPasswordCategory("password");
     }
 
+    internal void ApplySyncSelection(string? path, bool created)
+    {
+        if (!_appLock.IsUnlocked) return;
+        ShowSettingsCategory("data");
+        _viewModel.ApplySyncSelection(path, created);
+    }
+
     private async void OnSettingsCategoryClicked(object? sender, EventArgs e)
     {
         if (sender is not Button button || button.CommandParameter is not string category)

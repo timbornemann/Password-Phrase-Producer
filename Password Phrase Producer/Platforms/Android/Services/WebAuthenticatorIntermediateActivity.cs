@@ -5,10 +5,26 @@ using Android.OS;
 
 namespace Password_Phrase_Producer.Platforms.Android.Services;
 
-[Activity(LaunchMode = LaunchMode.SingleTop)]
+[Activity(LaunchMode = LaunchMode.SingleTop, Exported = false)]
 public class WebAuthenticatorIntermediateActivity : Activity
 {
-    public static Action<string?>? Callback;
+    private static TaskCompletionSource<string?>? _selection;
+
+    internal static async Task<string?> PickAsync(Activity activity, Intent intent)
+    {
+        var selection = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref _selection, selection, null) is not null)
+            throw new InvalidOperationException("Eine Dateiauswahl läuft bereits.");
+        try
+        {
+            var picker = new Intent(activity, typeof(WebAuthenticatorIntermediateActivity));
+            picker.PutExtra("OriginalIntent", intent);
+            activity.StartActivity(picker);
+            return await selection.Task;
+        }
+        finally { Interlocked.CompareExchange(ref _selection, null, selection); }
+    }
+
     private const int RequestCode = 1001;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -21,7 +37,7 @@ public class WebAuthenticatorIntermediateActivity : Activity
         Intent? originalIntent = null;
         
         // Android 13+ (API 33+)
-        if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu)
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
         {
             originalIntent = Intent?.GetParcelableExtra("OriginalIntent", Java.Lang.Class.FromType(typeof(Intent))) as Intent;
         }
@@ -30,46 +46,45 @@ public class WebAuthenticatorIntermediateActivity : Activity
             originalIntent = Intent?.GetParcelableExtra("OriginalIntent") as Intent;
         }
 
-        if (originalIntent != null)
+        if (originalIntent is not null && _selection is not null)
         {
-            StartActivityForResult(originalIntent, RequestCode);
+            try
+            {
+                StartActivityForResult(originalIntent, RequestCode);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _selection?.TrySetException(new IOException("Android konnte die Dateiauswahl nicht öffnen.", ex));
+            }
         }
-        else
-        {
-            // Failed to extract intent, ensure we don't hang
-            Callback?.Invoke(null);
-            Finish();
-        }
+        _selection?.TrySetResult(null);
+        Finish();
     }
 
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != RequestCode) return;
 
-        if (requestCode == RequestCode)
+        try
         {
-            if (resultCode == Result.Ok && data?.Data != null)
+            if (resultCode != Result.Ok || data?.Data is not { } uri)
             {
-                var uri = data.Data;
-                try 
-                {
-                    var takeFlags = ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission;
-                    ContentResolver?.TakePersistableUriPermission(uri, takeFlags);
-                }
-                catch 
-                { 
-                    // Log or ignore if not supported
-                }
-                
-                Callback?.Invoke(uri.ToString());
+                _selection?.TrySetResult(null);
+                return;
             }
-            else
-            {
-                // Cancelled or failed
-                Callback?.Invoke(null);
-            }
+
+            var flags = data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+            if (uri.Scheme != "content" || (flags & ActivityFlags.GrantReadUriPermission) == 0 || ContentResolver is not { } resolver)
+                throw new IOException("Die ausgewählte Datei ist nicht lesbar.");
+            resolver.TakePersistableUriPermission(uri, flags);
+            _selection?.TrySetResult(uri.ToString());
         }
-        
-        Finish();
+        catch (Exception ex)
+        {
+            _selection?.TrySetException(new IOException("Der Zugriff auf die Sync-Datei konnte nicht dauerhaft gespeichert werden.", ex));
+        }
+        finally { Finish(); }
     }
 }

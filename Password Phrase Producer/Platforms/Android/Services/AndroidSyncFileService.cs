@@ -14,8 +14,6 @@ namespace Password_Phrase_Producer.Platforms.Android.Services;
 
 public class AndroidSyncFileService : ISyncFileService
 {
-    private TaskCompletionSource<string?>? _pickingTcs;
-
     public async Task<string?> PickAndPersistFileAsync()
     {
         return await LaunchPickerAsync(Intent.ActionOpenDocument);
@@ -45,30 +43,21 @@ public class AndroidSyncFileService : ISyncFileService
         var currentActivity = Platform.CurrentActivity;
         if (currentActivity == null) return null;
         
-        _pickingTcs = new TaskCompletionSource<string?>();
+        return await WebAuthenticatorIntermediateActivity.PickAsync(currentActivity, intent);
+    }
 
-        WebAuthenticatorIntermediateActivity.Callback = (uri) =>
-        {
-            if (uri != null)
-            {
-               _pickingTcs.TrySetResult(uri);
-            }
-            else
-            {
-                _pickingTcs.TrySetResult(null); // Cancelled
-            }
-        };
-
-        var pickerIntent = new Intent(currentActivity, typeof(WebAuthenticatorIntermediateActivity));
-        pickerIntent.PutExtra("OriginalIntent", intent);
-        currentActivity.StartActivity(pickerIntent);
-
-        return await _pickingTcs.Task;
+    private static AndroidUri ParseDocumentUri(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var uri = AndroidUri.Parse(path);
+        if (uri is null || uri.Scheme != "content" || string.IsNullOrEmpty(uri.Authority))
+            throw new InvalidDataException("Wähle die Sync-Datei über die Android-Dateiauswahl aus.");
+        return uri;
     }
 
     public Task<Stream> OpenReadAsync(string path)
     {
-        var uri = AndroidUri.Parse(path);
+        var uri = ParseDocumentUri(path);
         var stream = Application.Context.ContentResolver?.OpenInputStream(uri);
         if (stream == null) throw new FileNotFoundException("Could not open stream for URI", path);
         return Task.FromResult(stream);
@@ -76,21 +65,24 @@ public class AndroidSyncFileService : ISyncFileService
 
     public async Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
     {
-        var uri = AndroidUri.Parse(path);
+        var uri = ParseDocumentUri(path);
+        ArgumentNullException.ThrowIfNull(contents);
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            // Opening the provider can truncate the file. Finish the write once it has started.
             var stream = TryOpenOutputStream(uri);
             if (stream == null) throw new FileNotFoundException("Could not open output stream for URI", path);
 
             await using (stream)
             {
-                await stream.WriteAsync(contents, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
+                await stream.WriteAsync(contents, CancellationToken.None);
+                await stream.FlushAsync(CancellationToken.None);
             }
         }
         catch (Exception ex)
         {
-             throw new IOException($"Failed to open write stream: {ex.Message}", ex);
+            throw new IOException("Die Sync-Datei konnte nicht geschrieben werden.", ex);
         }
     }
 
@@ -101,7 +93,7 @@ public class AndroidSyncFileService : ISyncFileService
 
         // Providers signal unsupported modes in different ways, including a null stream or
         // FileNotFoundException. Keep trying modes, but never ignore a permission error.
-        foreach (var mode in new[] { "wt", "w" })
+        foreach (var mode in new[] { "wt", "rwt", "w" })
         {
             try
             {
@@ -115,72 +107,42 @@ public class AndroidSyncFileService : ISyncFileService
             }
         }
 
-        try
+        foreach (var mode in new[] { "rwt", "rw" })
         {
-            var stream = contentResolver.OpenOutputStream(uri);
-            if (stream != null) return stream;
-        }
-        catch (Exception ex) when (ex is Java.Lang.UnsupportedOperationException or
-            Java.IO.FileNotFoundException or Java.Lang.IllegalArgumentException)
-        {
-            // Fall through to retry with file descriptor modes.
-        }
-
-        try
-        {
-            var fileDescriptor = contentResolver.OpenFileDescriptor(uri, "rw");
-            if (fileDescriptor != null)
+            try
             {
-                return new OutputStreamInvoker(new ParcelFileDescriptor.AutoCloseOutputStream(fileDescriptor));
+                var descriptor = contentResolver.OpenFileDescriptor(uri, mode);
+                if (descriptor != null)
+                    return new OutputStreamInvoker(new ParcelFileDescriptor.AutoCloseOutputStream(descriptor));
+            }
+            catch (Exception ex) when (ex is Java.Lang.UnsupportedOperationException or
+                Java.IO.FileNotFoundException or Java.Lang.IllegalArgumentException)
+            {
+                // Try another provider mode.
             }
         }
-        catch (Exception)
-        {
-            // Fall through to retry with "rwt".
-        }
-
-        try
-        {
-            var fileDescriptor = contentResolver.OpenFileDescriptor(uri, "rwt");
-            if (fileDescriptor != null)
-            {
-                return new OutputStreamInvoker(new ParcelFileDescriptor.AutoCloseOutputStream(fileDescriptor));
-            }
-        }
-        catch (Exception)
-        {
-            // Nothing left to try.
-        }
-
         return null;
     }
 
-    public Task<bool> ExistsAsync(string path)
+    public async Task<bool> ExistsAsync(string path)
     {
-        try
-        {
-            var uri = AndroidUri.Parse(path);
-            // Try to query it
-            using var cursor = Application.Context.ContentResolver?.Query(uri, null, null, null, null);
-            return Task.FromResult(cursor != null && cursor.MoveToFirst());
-        }
-        catch
-        {
-            return Task.FromResult(false);
-        }
+        // Both Android picker actions return an existing document, even for a newly
+        // created empty file. Never interpret a failed provider query as a new document.
+        using var stream = await OpenReadAsync(path);
+        return true;
     }
 
     public string GetDisplayName(string path)
     {
         try
         {
-             var uri = AndroidUri.Parse(path);
+             var uri = ParseDocumentUri(path);
              using var cursor = Application.Context.ContentResolver?.Query(uri, null, null, null, null);
              if (cursor != null && cursor.MoveToFirst())
              {
                  var nameIndex = cursor.GetColumnIndex(OpenableColumns.DisplayName);
                  if (nameIndex >= 0)
-                     return cursor.GetString(nameIndex);
+                     return cursor.GetString(nameIndex) ?? "Unbekannte Datei";
              }
         }
         catch { }
