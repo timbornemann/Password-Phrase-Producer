@@ -27,9 +27,13 @@ public sealed class UpdatePackageCache(string root, ReleaseVerifier verifier)
             var signed = verifier.Verify(await File.ReadAllBytesAsync(manifestPath, ct), await File.ReadAllBytesAsync(signaturePath, ct));
             return name == $"release-{signed.Manifest.Version}-{signed.Manifest.BuildNumber}" ? signed : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or ArgumentException)
+        catch (Exception ex) when (IsInvalidCacheEntry(ex))
         { return null; }
     }
+
+    private static bool IsInvalidCacheEntry(Exception ex) =>
+        ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or ArgumentException;
 
     public void ClearInstallationAttempt()
     {
@@ -65,7 +69,7 @@ public sealed class UpdatePackageCache(string root, ReleaseVerifier verifier)
                 await ReleaseVerifier.VerifyPackageAsync(PackagePath(release), release.Artifact, ct);
                 if (best is null || release.BuildNumber > best.BuildNumber) best = release;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or ArgumentException)
+            catch (Exception ex) when (IsInvalidCacheEntry(ex))
             {
                 // Incomplete or tampered cache entries never become installable.
             }

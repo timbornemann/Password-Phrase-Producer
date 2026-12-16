@@ -109,6 +109,7 @@ public sealed class AndroidUpdateInstaller : IPlatformUpdateInstaller
             var flags = PendingIntentFlags.UpdateCurrent;
             if (Build.VERSION.SdkInt >= BuildVersionCodes.S) flags |= PendingIntentFlags.Mutable;
             using var pending = PendingIntent.GetBroadcast(_context, id, callback, flags)!;
+            cancellationToken.ThrowIfCancellationRequested();
             session.Commit(pending.IntentSender);
             // The data-operation barrier remains held until failure/cancellation or process replacement.
             return await _installation.Task;

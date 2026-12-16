@@ -9,7 +9,7 @@ public sealed class UpdateDownloader(HttpClient http, UpdatePackageCache cache, 
         // Allow space for the downloaded archive and unpacked/replaced program files.
         if (storage.AvailableBytes(Path.GetDirectoryName(path)!) < checked(release.Artifact.Size * 3 + 64L * 1024 * 1024))
             throw new IOException("Nicht genügend freier Speicher für das Update.");
-        var partialPath = path + ".partial";
+        var partialPath = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ".partial");
         try
         {
             using var response = await http.GetAsync(release.DownloadUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -17,7 +17,7 @@ public sealed class UpdateDownloader(HttpClient http, UpdatePackageCache cache, 
             if (response.Content.Headers.ContentLength is { } length && length != release.Artifact.Size)
                 throw new InvalidDataException("Die Downloadgröße stimmt nicht mit dem Manifest überein.");
             await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using (var output = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None,
+            await using (var output = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
             {
                 var buffer = new byte[81920];
@@ -36,11 +36,16 @@ public sealed class UpdateDownloader(HttpClient http, UpdatePackageCache cache, 
             }
             await ReleaseVerifier.VerifyPackageAsync(partialPath, release.Artifact, cancellationToken);
             await cache.StoreMetadataAsync(release, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(partialPath, path, overwrite: true);
         }
         finally
         {
-            if (File.Exists(partialPath)) File.Delete(partialPath);
+            try { File.Delete(partialPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A cleanup error must not mask cancellation or a failed integrity check.
+            }
         }
     }
 }

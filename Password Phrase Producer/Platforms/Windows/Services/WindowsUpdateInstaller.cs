@@ -33,6 +33,7 @@ public sealed class WindowsUpdateInstaller : IPlatformUpdateInstaller
         await manager.DownloadUpdatesAsync(update, cancelToken: cancellationToken);
         await ReleaseVerifier.VerifyPackageAsync(Path.Combine(Velopack.Locators.VelopackLocator.Current.PackagesDir!,
             release.Artifact.FileName), release.Artifact, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
         return InstallOutcome.Installed;
     }

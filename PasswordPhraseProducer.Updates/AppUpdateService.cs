@@ -9,7 +9,7 @@ public sealed class AppUpdateService(
 {
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
-    private CancellationTokenSource? _downloadCancellation;
+    private volatile CancellationTokenSource? _downloadCancellation;
     private bool _initialized;
     private string? _installationConfirmation;
     public UpdateState State { get; private set; } = new(UpdatePhase.Idle);
@@ -62,8 +62,9 @@ public sealed class AppUpdateService(
         {
             await InitializeCoreAsync(cancellationToken);
             if (!installer.IsSupported) return;
+            var now = _clock.GetUtcNow();
             if (!manual && (!settings.AutomaticChecks ||
-                    settings.LastCheckUtc is { } last && _clock.GetUtcNow() - last < UpdateIdentity.CheckInterval))
+                    settings.LastCheckUtc is { } last && last <= now && now - last < UpdateIdentity.CheckInterval))
             {
                 if (settings.AutomaticChecks && settings.AutomaticDownloads && network.HasInternet && network.IsUnmetered &&
                     State.Phase == UpdatePhase.Available && State.Release is { } waiting)
@@ -76,11 +77,20 @@ public sealed class AppUpdateService(
                 return;
             }
             previous = State;
-            settings.LastCheckUtc = _clock.GetUtcNow();
             SetState(State with { Phase = UpdatePhase.Checking, Message = null });
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            var signed = await feed.GetLatestAsync(timeout.Token);
+            SignedRelease? signed;
+            try
+            {
+                signed = await feed.GetLatestAsync(timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                // Throttle failed network requests too, but retry after leaving the foreground mid-check.
+                if (!cancellationToken.IsCancellationRequested) settings.LastCheckUtc = now;
+            }
             var release = signed is null ? null : ReleaseVerifier.Select(verifier.Verify(signed.ManifestBytes, signed.Signature), installed);
             if (release is null)
             {
@@ -93,13 +103,25 @@ public sealed class AppUpdateService(
                 SetState(previous);
                 return;
             }
+            var sameCachedPackage = previous.Phase == UpdatePhase.Ready && previous.Release is { } cached &&
+                cache.PackagePath(cached) == cache.PackagePath(release);
+            var packageVerified = false;
             try
             {
                 await ReleaseVerifier.VerifyPackageAsync(cache.PackagePath(release), release.Artifact, cancellationToken);
+                packageVerified = true;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException or UnauthorizedAccessException)
+            {
+                if (sameCachedPackage) previous = new(UpdatePhase.Available, release);
+            }
+            if (packageVerified)
+            {
+                // A fresh signed feed can recover a valid archive whose local metadata was lost.
+                if (!sameCachedPackage) await cache.StoreMetadataAsync(release, cancellationToken);
                 SetState(new(UpdatePhase.Ready, release, 1));
                 return;
             }
-            catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException) { }
             SetState(new(UpdatePhase.Available, release));
             if (settings.AutomaticDownloads && network.IsUnmetered)
                 await DownloadCoreAsync(release, manual: false, cancellationToken);
@@ -118,7 +140,8 @@ public sealed class AppUpdateService(
         if (!await _mutex.WaitAsync(0, cancellationToken)) return;
         try
         {
-            if (State.Release is not { } release || !installer.IsSupported) return;
+            if (State.Phase is not (UpdatePhase.Available or UpdatePhase.Error) ||
+                State.Release is not { } release || !installer.IsSupported) return;
             if (!manual && (!settings.AutomaticDownloads || !network.IsUnmetered)) return;
             await DownloadCoreAsync(release, manual, cancellationToken);
         }
@@ -132,7 +155,7 @@ public sealed class AppUpdateService(
         _downloadCancellation = linked;
         void NetworkChanged(object? sender, EventArgs args)
         {
-            if (!network.HasInternet || !manual && !network.IsUnmetered) linked.Cancel();
+            if (!network.HasInternet || !manual && !network.IsUnmetered) CancelIfActive(linked);
         }
         network.Changed += NetworkChanged;
         try
@@ -154,7 +177,13 @@ public sealed class AppUpdateService(
         }
     }
 
-    public void CancelDownload() => _downloadCancellation?.Cancel();
+    public void CancelDownload() => CancelIfActive(_downloadCancellation);
+
+    private static void CancelIfActive(CancellationTokenSource? cancellation)
+    {
+        try { cancellation?.Cancel(); }
+        catch (ObjectDisposedException) { /* The download finished while a notification was in flight. */ }
+    }
 
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
@@ -165,6 +194,7 @@ public sealed class AppUpdateService(
         {
             if (State.Phase != UpdatePhase.Ready || release is null || !installer.IsSupported) return;
             SetState(new(UpdatePhase.Preparing, release, 1));
+            cancellationToken.ThrowIfCancellationRequested();
             var signed = verifier.Verify(release.Signed.ManifestBytes, release.Signed.Signature);
             release = ReleaseVerifier.Select(signed, installed) ?? throw new InvalidDataException("Dieses Update ist nicht neuer als die App.");
             var path = cache.PackagePath(release);
@@ -177,11 +207,17 @@ public sealed class AppUpdateService(
             verifiedPackage = true;
             SetState(new(UpdatePhase.Installing, release, 1));
             await cache.RecordInstallationAttemptAsync(release, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var outcome = await installer.InstallAsync(release, path, cancellationToken);
             if (outcome == InstallOutcome.Cancelled) cache.ClearInstallationAttempt();
             SetState(outcome == InstallOutcome.Cancelled
                 ? new(UpdatePhase.Ready, release, 1, "Installation abgebrochen. Deine Daten bleiben erhalten.")
                 : new(UpdatePhase.Current, Message: "Update installiert. Öffne die App erneut."));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            cache.ClearInstallationAttempt();
+            SetState(new(UpdatePhase.Ready, release, 1, "Installation abgebrochen. Deine Daten bleiben erhalten."));
         }
         catch (Exception ex)
         {

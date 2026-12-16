@@ -166,6 +166,83 @@ public sealed partial class UpdateTests
     }
 
     [Fact]
+    public async Task InterruptedCheckDoesNotThrottleNextForegroundCheck()
+    {
+        using var f = new Fixture();
+        using var cancellation = new CancellationTokenSource();
+        f.Feed.Block = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = f.Service.CheckAsync(cancellationToken: cancellation.Token);
+        Assert.Equal(UpdatePhase.Checking, f.Service.State.Phase);
+        cancellation.Cancel();
+        await checking;
+        Assert.Equal(UpdatePhase.Idle, f.Service.State.Phase);
+        Assert.Null(f.Settings.LastCheckUtc);
+        f.Feed.Block.SetResult();
+        await f.Service.CheckAsync();
+        Assert.Equal(2, f.Feed.Calls);
+        Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+    }
+
+    [Fact]
+    public async Task FutureTimestampDoesNotSuppressChecksAfterClockCorrection()
+    {
+        using var f = new Fixture();
+        f.Settings.LastCheckUtc = f.Clock.Now.AddDays(10);
+        await f.Service.CheckAsync();
+        await f.Service.CheckAsync();
+        Assert.Equal(1, f.Feed.Calls);
+        Assert.Equal(f.Clock.Now, f.Settings.LastCheckUtc);
+    }
+
+    [Fact]
+    public async Task TruncatedCachedPackageCanBeDownloadedAgainAfterRestart()
+    {
+        using var f = new Fixture();
+        await f.Service.CheckAsync();
+        var path = f.Cache.PackagePath(f.Service.State.Release!);
+        File.WriteAllBytes(path, [1]);
+        var restarted = f.CreateService();
+        await restarted.InitializeAsync();
+        Assert.Equal(UpdatePhase.Idle, restarted.State.Phase);
+        await restarted.CheckAsync(manual: true);
+        Assert.Equal(2, f.Handler.Calls);
+        Assert.Equal(UpdatePhase.Ready, restarted.State.Phase);
+        Assert.Equal(f.Bytes, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public async Task FailedRedownloadDoesNotMarkCorruptPackageReady()
+    {
+        using var f = new Fixture();
+        await f.Service.CheckAsync();
+        File.WriteAllBytes(f.Cache.PackagePath(f.Service.State.Release!), [1]);
+        f.Storage.Bytes = 0;
+        await f.Service.CheckAsync(manual: true);
+        Assert.Equal(UpdatePhase.Error, f.Service.State.Phase);
+        f.Storage.Bytes = long.MaxValue;
+        await f.Service.DownloadAsync();
+        Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+    }
+
+    [Fact]
+    public async Task EmptyCachedManifestCannotBlockSubsequentChecks()
+    {
+        using var f = new Fixture();
+        await f.Service.CheckAsync();
+        var release = f.Service.State.Release!;
+        await f.Cache.RecordInstallationAttemptAsync(release, default);
+        File.WriteAllBytes(Path.Combine(f.Cache.DirectoryFor(release), UpdateIdentity.ManifestName), []);
+        var restarted = f.CreateService();
+        await restarted.InitializeAsync();
+        Assert.Equal(UpdatePhase.Idle, restarted.State.Phase);
+        Assert.Null(await f.Cache.ReadInstallationAttemptAsync(default));
+        await restarted.CheckAsync(manual: true);
+        Assert.Equal(UpdatePhase.Ready, restarted.State.Phase);
+        Assert.Equal(1, f.Handler.Calls);
+        Assert.NotNull(await f.Cache.FindReadyAsync(f.Installed, default));
+    }
+
+    [Fact]
     public async Task ConcurrentChecksUseOneRequest()
     {
         using var f = new Fixture();
@@ -216,6 +293,45 @@ public sealed partial class UpdateTests
     }
 
     [Fact]
+    public async Task CancellingDuringDownloadOnlyRemovesOwnTemporaryFile()
+    {
+        using var f = new Fixture();
+        f.Settings.AutomaticDownloads = false;
+        await f.Service.CheckAsync();
+        var release = f.Service.State.Release!;
+        var directory = f.Cache.DirectoryFor(release);
+        Directory.CreateDirectory(directory);
+        var other = f.Cache.PackagePath(release) + ".partial";
+        File.WriteAllBytes(other, f.Bytes);
+        f.Service.StateChanged += (_, _) =>
+        {
+            if (f.Service.State is { Phase: UpdatePhase.Downloading, Progress: > 0 })
+                f.Service.CancelDownload();
+        };
+        await f.Service.DownloadAsync();
+        Assert.Equal(UpdatePhase.Available, f.Service.State.Phase);
+        Assert.False(File.Exists(f.Cache.PackagePath(release)));
+        Assert.Equal(other, Assert.Single(Directory.GetFiles(directory, "*.partial")));
+        Assert.Equal(f.Bytes, File.ReadAllBytes(other));
+    }
+
+    [Fact]
+    public async Task CompletedDownloadIgnoresDelayedNetworkCallbackAndDuplicateRequest()
+    {
+        using var f = new Fixture();
+        Action? delayedNotification = null;
+        f.Handler.OnRequest = () => delayedNotification = f.Network.CaptureNotification();
+        await f.Service.CheckAsync();
+        Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+        f.Network.Unmetered = false;
+        Assert.NotNull(delayedNotification);
+        delayedNotification();
+        await f.Service.DownloadAsync();
+        Assert.Equal(1, f.Handler.Calls);
+        Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+    }
+
+    [Fact]
     public async Task MeteredNetworkChangeCancelsAutomaticDownload()
     {
         using var f = new Fixture();
@@ -236,6 +352,24 @@ public sealed partial class UpdateTests
         f.Network.Online = false;
         await f.Service.CheckAsync(true);
         Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+    }
+
+    [Fact]
+    public async Task CancellingDuringVerificationPreservesInstallationRetry()
+    {
+        using var f = new Fixture();
+        await f.Service.CheckAsync();
+        using var cancellation = new CancellationTokenSource();
+        f.Service.StateChanged += (_, _) =>
+        {
+            if (f.Service.State.Phase == UpdatePhase.Preparing) cancellation.Cancel();
+        };
+        await f.Service.InstallAsync(cancellation.Token);
+        Assert.Equal(0, f.Installer.Calls);
+        Assert.Equal(UpdatePhase.Ready, f.Service.State.Phase);
+        Assert.Null(await f.Cache.ReadInstallationAttemptAsync(default));
+        await f.Service.InstallAsync();
+        Assert.Equal(1, f.Installer.Calls);
     }
 
     [Fact]
@@ -421,6 +555,11 @@ public sealed partial class UpdateTests
         public bool IsUnmetered => Unmetered;
         public event EventHandler? Changed;
         public void Notify() => Changed?.Invoke(this, EventArgs.Empty);
+        public Action CaptureNotification()
+        {
+            var callback = Changed;
+            return () => callback?.Invoke(this, EventArgs.Empty);
+        }
     }
     private sealed class Feed : IUpdateFeed
     {
