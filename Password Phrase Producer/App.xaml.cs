@@ -17,6 +17,8 @@ namespace Password_Phrase_Producer
         private readonly IServiceProvider _serviceProvider;
         private readonly IAppLockService _appLockService;
         private bool _storageChecked;
+        private bool _sleeping;
+        private long _navigationGeneration;
 
         public App(IServiceProvider serviceProvider, IAppLockService appLockService, IUnlockAttemptGate attemptGate,
             LocalTransferActivity localTransferActivity)
@@ -35,7 +37,7 @@ namespace Password_Phrase_Producer
                 VaultNavigationCoordinator.ClearAllPending();
                 MainThread.BeginInvokeOnMainThread(() =>
                 {
-                    if (MainPage is not AppLoginPage)
+                    if (!_sleeping && !_appLockService.IsUnlocked && MainPage is not AppLoginPage)
                         MainPage = _serviceProvider.GetRequiredService<AppLoginPage>();
                 });
             };
@@ -48,12 +50,14 @@ namespace Password_Phrase_Producer
         {
             base.OnStart();
             await InitializeNavigationAsync();
-            _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
+            if (!_sleeping) _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
         }
 
         protected override void OnSleep()
         {
             // Remove secrets and sensitive pages before the OS can retain an app preview.
+            _sleeping = true;
+            _navigationGeneration++;
             _appLockService.Lock();
             _serviceProvider.GetRequiredService<PasswordVaultService>().Lock();
             _serviceProvider.GetRequiredService<DataVaultService>().Lock();
@@ -67,6 +71,7 @@ namespace Password_Phrase_Producer
         protected override async void OnResume()
         {
             base.OnResume();
+            _sleeping = false;
             _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
 
             await InitializeNavigationAsync();
@@ -74,6 +79,7 @@ namespace Password_Phrase_Producer
 
         private async Task InitializeNavigationAsync()
         {
+             var generation = ++_navigationGeneration;
              try
              {
 #if ANDROID
@@ -94,6 +100,7 @@ namespace Password_Phrase_Producer
 
                  MainThread.BeginInvokeOnMainThread(() =>
                  {
+                     if (_sleeping || generation != _navigationGeneration) return;
                      if (isConfigured)
                      {
                          // Only navigate to login if NOT unlocked and NOT already on login page
@@ -116,6 +123,7 @@ namespace Password_Phrase_Producer
                  System.Diagnostics.Debug.WriteLine($"Startup data check: {ex.GetType().Name}");
                  await MainThread.InvokeOnMainThreadAsync(() =>
                  {
+                     if (_sleeping || generation != _navigationGeneration) return;
                      MainPage = new ContentPage
                      {
                          Title = "Wiederherstellung erforderlich",

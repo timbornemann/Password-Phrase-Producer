@@ -13,6 +13,8 @@ public partial class AppLoginPage : ContentPage
     private Microsoft.Maui.Dispatching.IDispatcherTimer? _timer;
     private bool _isBusy;
     private bool _refreshing;
+    private bool _isVisible;
+    private bool IsCurrent => _isVisible && Application.Current?.MainPage == this;
 
     public AppLoginPage(IAppLockService appLockService, IUnlockAttemptGate attemptGate,
         IRecoveryQuestionsService recoveryQuestions)
@@ -26,11 +28,13 @@ public partial class AppLoginPage : ContentPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _isVisible = true;
         try
         {
             await RefreshStatusAsync();
+            if (!IsCurrent) return;
             await CheckBiometricAvailabilityAsync();
-            if (Application.Current?.MainPage != this) return;
+            if (!IsCurrent) return;
             _timer?.Stop();
             _timer = Dispatcher.CreateTimer();
             _timer.Interval = TimeSpan.FromSeconds(1);
@@ -52,7 +56,7 @@ public partial class AppLoginPage : ContentPage
         {
             BiometricButton.IsVisible = true;
             // Auto-trigger biometric prompt
-            if ((await _attemptGate.GetStatusAsync(ProtectedAccess.App)).CanUseBiometrics)
+            if (IsCurrent && (await _attemptGate.GetStatusAsync(ProtectedAccess.App)).CanUseBiometrics)
                 await UnlockWithBiometricsAsync();
         }
         else
@@ -73,7 +77,7 @@ public partial class AppLoginPage : ContentPage
 
     private async Task UnlockWithPasswordAsync()
     {
-        if (_isBusy) return;
+        if (_isBusy || !IsCurrent) return;
         var password = PasswordEntry.Text;
         if (string.IsNullOrWhiteSpace(password))
         {
@@ -86,7 +90,8 @@ public partial class AppLoginPage : ContentPage
         try
         {
             var success = await _appLockService.UnlockAsync(password);
-            if (success)
+            if (!IsCurrent) return;
+            if (success && _appLockService.IsUnlocked)
             {
                 Application.Current!.MainPage = new AppShell();
             }
@@ -112,12 +117,13 @@ public partial class AppLoginPage : ContentPage
 
     private async Task UnlockWithBiometricsAsync()
     {
-        if (_isBusy) return;
+        if (_isBusy || !IsCurrent) return;
         _isBusy = true;
         try
         {
             var success = await _appLockService.UnlockWithBiometricsAsync();
-            if (success)
+            if (!IsCurrent) return;
+            if (success && _appLockService.IsUnlocked)
                 Application.Current!.MainPage = new AppShell();
             else
             {
@@ -135,7 +141,7 @@ public partial class AppLoginPage : ContentPage
 
     private async void OnRecoveryClicked(object sender, EventArgs e)
     {
-        if (_isBusy) return;
+        if (_isBusy || !IsCurrent) return;
         try
         {
             var page = new RecoveryChallengePage(_recoveryQuestions, _attemptGate, ProtectedAccess.App);
@@ -148,7 +154,7 @@ public partial class AppLoginPage : ContentPage
 
     private async Task RefreshStatusAsync()
     {
-        if (_refreshing) return;
+        if (_refreshing || !IsCurrent) return;
         _refreshing = true;
         try
         {
@@ -179,6 +185,7 @@ public partial class AppLoginPage : ContentPage
 
     protected override void OnDisappearing()
     {
+        _isVisible = false;
         base.OnDisappearing();
         _timer?.Stop();
         PasswordEntry.Text = string.Empty;

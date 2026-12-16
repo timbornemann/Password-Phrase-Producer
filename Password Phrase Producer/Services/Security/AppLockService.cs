@@ -34,6 +34,8 @@ public class AppLockService : IAppLockService
     private readonly IBiometricAuthenticationService _biometricService;
     private readonly IUnlockAttemptGate _attemptGate;
     private readonly object _keyStateLock = new();
+    private readonly SemaphoreSlim _operations = new(1, 1);
+    private CancellationTokenSource? _activePrompt;
     private byte[]? _masterKey;
     private long _lockGeneration;
     private AppLockMetadata? _cachedMetadata;
@@ -48,26 +50,75 @@ public class AppLockService : IAppLockService
         _attemptGate.LockedOut += access => { if (access == ProtectedAccess.App) Lock(); };
     }
 
+    private long LockGeneration { get { lock (_keyStateLock) return _lockGeneration; } }
+
+    // Keep setup, password rewrapping, verifier repair and biometric enrollment
+    // from replacing each other's metadata. Lock() must never wait for an OS prompt.
+    private async Task RunExclusiveAsync(Func<long, Task> action)
+    {
+        var generation = LockGeneration;
+        await _operations.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            ThrowIfLockedSince(generation);
+            await action(generation).ConfigureAwait(false);
+        }
+        finally { _operations.Release(); }
+    }
+
+    private void ThrowIfLockedSince(long generation)
+    {
+        if (LockGeneration != generation)
+            throw new OperationCanceledException("Die App wurde zwischenzeitlich gesperrt.");
+    }
+
     public async Task<bool> IsConfiguredAsync()
     {
         if (_cachedMetadata != null) return true;
-        var json = await SecureStorage.Default.GetAsync(AppLockStorageKey).ConfigureAwait(false);
-        return !string.IsNullOrEmpty(json);
+        await _operations.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return _cachedMetadata != null ||
+                   await SecureStorage.Default.GetAsync(AppLockStorageKey).ConfigureAwait(false) is not null;
+        }
+        finally { _operations.Release(); }
     }
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => RunExclusiveAsync(_ => LoadMetadataIfNeededAsync());
+
+    private async Task<bool> RunCheckAsync(bool biometric, Func<long, Task<bool>> check)
     {
-        await LoadMetadataIfNeededAsync().ConfigureAwait(false);
+        var accepted = false;
+        try
+        {
+            await RunExclusiveAsync(async generation =>
+            {
+                async Task<bool> VerifyAsync()
+                {
+                    // A check can wait behind another attempt or a secure-storage write.
+                    // Cancel stale requests inside the gate so it returns the reservation.
+                    ThrowIfLockedSince(generation);
+                    var valid = await check(generation).ConfigureAwait(false);
+                    ThrowIfLockedSince(generation);
+                    return valid;
+                }
+
+                accepted = await (biometric
+                    ? _attemptGate.RunBiometricAsync(ProtectedAccess.App, VerifyAsync)
+                    : _attemptGate.RunPasswordAsync(ProtectedAccess.App, VerifyAsync)).ConfigureAwait(false);
+                ThrowIfLockedSince(generation);
+            }).ConfigureAwait(false);
+            return accepted;
+        }
+        catch (OperationCanceledException) { return false; }
     }
 
     public Task<bool> UnlockAsync(string password) =>
-        _attemptGate.RunPasswordAsync(ProtectedAccess.App, () => UnlockCoreAsync(password));
+        RunCheckAsync(false, generation => UnlockCoreAsync(password, generation));
 
-    private async Task<bool> UnlockCoreAsync(string password)
+    private async Task<bool> UnlockCoreAsync(string password, long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             await LoadMetadataIfNeededAsync().ConfigureAwait(false);
@@ -140,7 +191,7 @@ public class AppLockService : IAppLockService
     }
 
     public Task<bool> VerifyPasswordAsync(string password) =>
-        _attemptGate.RunPasswordAsync(ProtectedAccess.App, () => VerifyPasswordCoreAsync(password));
+        RunCheckAsync(false, _ => VerifyPasswordCoreAsync(password));
 
     private async Task<bool> VerifyPasswordCoreAsync(string password)
     {
@@ -176,13 +227,26 @@ public class AppLockService : IAppLockService
     }
 
     public Task<bool> UnlockWithBiometricsAsync() =>
-        _attemptGate.RunBiometricAsync(ProtectedAccess.App, UnlockWithBiometricsCoreAsync);
+        RunCheckAsync(true, UnlockWithBiometricsCoreAsync);
 
-    private async Task<bool> UnlockWithBiometricsCoreAsync()
+    private async Task<byte[]> RunPromptAsync(long generation, Func<CancellationToken, Task<byte[]>> prompt)
+    {
+        using var cancellation = new CancellationTokenSource();
+        lock (_keyStateLock)
+        {
+            ThrowIfLockedSince(generation);
+            _activePrompt = cancellation;
+        }
+        try { return await prompt(cancellation.Token).ConfigureAwait(false); }
+        finally
+        {
+            lock (_keyStateLock) _activePrompt = null;
+        }
+    }
+
+    private async Task<bool> UnlockWithBiometricsCoreAsync(long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             await LoadMetadataIfNeededAsync().ConfigureAwait(false);
@@ -194,7 +258,8 @@ public class AppLockService : IAppLockService
             try
             {
                 var encryptedMek = Convert.FromBase64String(_cachedMetadata.BiometricEncryptedMasterKey);
-                var masterKey = await _biometricService.DecryptAsync(encryptedMek);
+                var masterKey = await RunPromptAsync(generation, token =>
+                    _biometricService.DecryptAsync(encryptedMek, token)).ConfigureAwait(false);
                 if (masterKey.Length != KeySize || string.IsNullOrEmpty(_cachedMetadata.MasterKeyVerifier) ||
                     !MatchesMasterKeyVerifier(masterKey))
                 {
@@ -234,11 +299,12 @@ public class AppLockService : IAppLockService
         }
     }
 
-    public async Task SetupAsync(string password, bool enableBiometrics)
+    public Task SetupAsync(string password, bool enableBiometrics) =>
+        RunExclusiveAsync(generation => SetupCoreAsync(password, enableBiometrics, generation));
+
+    private async Task SetupCoreAsync(string password, bool enableBiometrics, long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             await LoadMetadataIfNeededAsync().ConfigureAwait(false);
@@ -269,6 +335,7 @@ public class AppLockService : IAppLockService
                     BiometricEncryptedMasterKey = null
                 };
 
+                ThrowIfLockedSince(generation);
                 await SecureStorage.Default.SetAsync(AppLockStorageKey, JsonSerializer.Serialize(metadata)).ConfigureAwait(false);
                 await _attemptGate.ResetAsync(ProtectedAccess.App).ConfigureAwait(false);
                 _cachedMetadata = metadata;
@@ -280,11 +347,12 @@ public class AppLockService : IAppLockService
                 }
                 if (enableBiometrics)
                 {
-                    try { await EnableBiometricsAsync(true).ConfigureAwait(false); }
+                    try { await EnableBiometricsCoreAsync(true, generation).ConfigureAwait(false); }
                     catch
                     {
                         // Password protection was already committed. Biometrics are optional.
                     }
+                    ThrowIfLockedSince(generation);
                 }
             }
             finally
@@ -300,11 +368,12 @@ public class AppLockService : IAppLockService
         }
     }
 
-    public async Task ChangePasswordAsync(string currentPassword, string newPassword)
+    public Task ChangePasswordAsync(string currentPassword, string newPassword) =>
+        RunExclusiveAsync(generation => ChangePasswordCoreAsync(currentPassword, newPassword, generation));
+
+    private async Task ChangePasswordCoreAsync(string currentPassword, string newPassword, long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(currentPassword);
@@ -313,7 +382,13 @@ public class AppLockService : IAppLockService
             if (_cachedMetadata is null)
                 throw new InvalidOperationException("App lock is not configured.");
 
-            if (!await VerifyPasswordAsync(currentPassword).ConfigureAwait(false))
+            if (!await _attemptGate.RunPasswordAsync(ProtectedAccess.App, async () =>
+            {
+                ThrowIfLockedSince(generation);
+                var valid = await VerifyPasswordCoreAsync(currentPassword).ConfigureAwait(false);
+                ThrowIfLockedSince(generation);
+                return valid;
+            }).ConfigureAwait(false))
                 throw new UnauthorizedAccessException("Current password incorrect or temporarily locked.");
 
             var oldSalt = Convert.FromBase64String(_cachedMetadata.Salt);
@@ -330,9 +405,13 @@ public class AppLockService : IAppLockService
 
                 var oldEncryptedMek = Convert.FromBase64String(_cachedMetadata.EncryptedMasterKey);
                 verifiedMasterKey = DecryptAesGcm(oldEncryptedMek, oldKek);
-                if (verifiedMasterKey.Length != KeySize ||
-                    _masterKey is not null && !CryptographicOperations.FixedTimeEquals(_masterKey, verifiedMasterKey))
-                    throw new InvalidDataException("Der aktive App-Schlüssel stimmt nicht mit dem Passwortschutz überein.");
+                lock (_keyStateLock)
+                {
+                    ThrowIfLockedSince(generation);
+                    if (verifiedMasterKey.Length != KeySize ||
+                        _masterKey is not null && !CryptographicOperations.FixedTimeEquals(_masterKey, verifiedMasterKey))
+                        throw new InvalidDataException("Der aktive App-Schlüssel stimmt nicht mit dem Passwortschutz überein.");
+                }
             }
             catch
             {
@@ -364,6 +443,7 @@ public class AppLockService : IAppLockService
                         BiometricEncryptedMasterKey = _cachedMetadata?.BiometricEncryptedMasterKey
                     };
 
+                    ThrowIfLockedSince(generation);
                     await SecureStorage.Default.SetAsync(AppLockStorageKey, JsonSerializer.Serialize(newMetadata)).ConfigureAwait(false);
                     _cachedMetadata = newMetadata;
                     lock (_keyStateLock)
@@ -392,11 +472,12 @@ public class AppLockService : IAppLockService
         }
     }
 
-    public async Task EnableBiometricsAsync(bool enable)
+    public Task EnableBiometricsAsync(bool enable) =>
+        RunExclusiveAsync(generation => EnableBiometricsCoreAsync(enable, generation));
+
+    private async Task EnableBiometricsCoreAsync(bool enable, long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             if (!IsUnlocked || _masterKey == null) throw new InvalidOperationException("Must be unlocked.");
@@ -419,7 +500,8 @@ public class AppLockService : IAppLockService
                 var masterKey = GetMasterKey();
                 try
                 {
-                    var bioEncryptedMek = await _biometricService.EncryptAsync(masterKey);
+                    var bioEncryptedMek = await RunPromptAsync(generation, token =>
+                        _biometricService.EncryptAsync(masterKey, token)).ConfigureAwait(false);
                     lock (_keyStateLock)
                     {
                         if (_lockGeneration != generation || _masterKey is null ||
@@ -440,6 +522,7 @@ public class AppLockService : IAppLockService
             }
 
             var json = JsonSerializer.Serialize(updatedMetadata);
+            ThrowIfLockedSince(generation);
             await SecureStorage.Default.SetAsync(AppLockStorageKey, json).ConfigureAwait(false);
             _cachedMetadata = updatedMetadata;
         }
@@ -452,21 +535,26 @@ public class AppLockService : IAppLockService
 
     public async Task<bool> IsBiometricConfiguredAsync()
     {
-        await LoadMetadataIfNeededAsync().ConfigureAwait(false);
+        if (_cachedMetadata is null) await InitializeAsync().ConfigureAwait(false);
         return !string.IsNullOrEmpty(_cachedMetadata?.BiometricEncryptedMasterKey);
     }
 
     public void Lock()
     {
+        CancellationTokenSource? prompt;
         lock (_keyStateLock)
         {
             _lockGeneration++;
+            prompt = _activePrompt;
             if (_masterKey != null)
             {
                 CryptographicOperations.ZeroMemory(_masterKey);
                 _masterKey = null;
             }
         }
+        try { prompt?.Cancel(); }
+        catch (ObjectDisposedException) { /* The prompt just completed. */ }
+        catch (AggregateException) { /* A platform callback failed. The session is already invalid. */ }
         Locked?.Invoke();
     }
 
@@ -484,9 +572,10 @@ public class AppLockService : IAppLockService
         if (_cachedMetadata != null) return;
 
         var json = await SecureStorage.Default.GetAsync(AppLockStorageKey).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(json))
+        if (json is not null)
         {
-            _cachedMetadata = JsonSerializer.Deserialize<AppLockMetadata>(json);
+            _cachedMetadata = JsonSerializer.Deserialize<AppLockMetadata>(json)
+                ?? throw new InvalidDataException("Der gespeicherte App-Passwortschutz ist beschädigt.");
 #if IOS || MACCATALYST
             // Older versions stored the raw master key as the "biometric ciphertext".
             if (_cachedMetadata?.BiometricEncryptedMasterKey is not null)
