@@ -1,6 +1,28 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-	<application android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:icon="@mipmap/iconkey_round" android:roundIcon="@mipmap/iconkey_round" android:label="Password Phrase Producer"></application>
+	<application android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:icon="@mipmap/iconkey_round" android:roundIcon="@mipmap/iconkey_round" android:label="Password Phrase Producer">
+		<service android:name="com.companyname.passwordphraseproducer.VaultAutofillService"
+		         android:enabled="@bool/ppp_autofill_enabled"
+		         android:permission="android.permission.BIND_AUTOFILL_SERVICE"
+		         android:label="Password Phrase Producer" android:exported="true">
+			<intent-filter>
+				<action android:name="android.service.autofill.AutofillService" />
+			</intent-filter>
+			<meta-data android:name="android.autofill" android:resource="@xml/vault_autofill" />
+		</service>
+	</application>
+	<queries>
+		<package android:name="com.android.chrome" />
+		<intent>
+			<action android:name="android.intent.action.MAIN" />
+			<category android:name="android.intent.category.LAUNCHER" />
+		</intent>
+		<intent>
+			<action android:name="android.intent.action.VIEW" />
+			<category android:name="android.intent.category.BROWSABLE" />
+			<data android:scheme="https" />
+		</intent>
+	</queries>
         <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
         <uses-permission android:name="android.permission.INTERNET" />
         <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

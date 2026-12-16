@@ -249,6 +249,9 @@ public partial class SettingsPage : ContentPage
     {
         base.OnAppearing();
         _viewModel.Activate();
+#if ANDROID
+        if (OperatingSystem.IsAndroidVersionAtLeast(36)) _ = RefreshAutofillAsync();
+#endif
 
         // Run initialization in background to avoid blocking UI thread
         _ = Task.Run(async () =>

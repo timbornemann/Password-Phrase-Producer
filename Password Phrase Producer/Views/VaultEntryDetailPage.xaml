@@ -178,6 +178,8 @@
                     </VerticalStackLayout>
                 </Border>
                 
+                <controls:AutofillAssignmentsView x:Name="AutofillSettings" IsVisible="False" />
+
                 <Border
                     x:Name="BackupCodesSection"
                     AutomationId="VaultBackupCodes"

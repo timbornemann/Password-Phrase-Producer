@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentView
+    x:Class="Password_Phrase_Producer.Views.Controls.AutofillAssignmentsView"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls">
+    <ContentView.Resources>
+        <Style x:Key="TargetButton" TargetType="Button">
+            <Setter Property="BackgroundColor" Value="{StaticResource BackgroundInput}" />
+            <Setter Property="TextColor" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontAttributes" Value="Bold" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="MinimumHeightRequest" Value="44" />
+        </Style>
+        <Style x:Key="TargetInput" TargetType="controls:FramedEntry">
+            <Setter Property="BackgroundColor" Value="{StaticResource BackgroundInput}" />
+            <Setter Property="TextColor" Value="White" />
+            <Setter Property="PlaceholderColor" Value="{StaticResource TextMuted}" />
+            <Setter Property="IsTextPredictionEnabled" Value="False" />
+            <Setter Property="IsSpellCheckEnabled" Value="False" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="HeightRequest" Value="44" />
+        </Style>
+        <Style x:Key="TargetHint" TargetType="Label">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="LineBreakMode" Value="CharacterWrap" />
+            <Setter Property="TextColor" Value="{StaticResource TextTertiary}" />
+        </Style>
+    </ContentView.Resources>
+    <Border Padding="12" BackgroundColor="{StaticResource BackgroundCard}" StrokeThickness="0" StrokeShape="RoundRectangle 6">
+        <VerticalStackLayout Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="3" VerticalOptions="Center">
+                    <Label Text="Automatisch ausfüllen" FontSize="13" FontAttributes="Bold" TextColor="{StaticResource TextSecondary}" />
+                    <Label x:Name="Summary" Style="{StaticResource TargetHint}" />
+                </VerticalStackLayout>
+                <Button x:Name="Toggle" Grid.Column="1" AutomationId="ManageAutofillAssignments"
+                        Style="{StaticResource TargetButton}" Clicked="OnToggle" />
+            </Grid>
+            <Label x:Name="Compatibility" Style="{StaticResource TargetHint}" IsVisible="False"
+                   TextColor="{StaticResource BrandWarning}"
+                   Text="Zusätzliche Websites und App-Zuordnungen werden synchronisiert. Beim Speichern wird Tresorformat 6 verwendet. Aktualisiere vorher alle Geräte, damit sie den Tresor und seine Sicherungen weiterhin öffnen können." />
+            <VerticalStackLayout x:Name="Panel" IsVisible="False" Spacing="10">
+                <Label Text="Websites" FontSize="13" FontAttributes="Bold" TextColor="{StaticResource TextSecondary}" />
+                <Label x:Name="Primary" Style="{StaticResource TargetHint}" TextColor="{StaticResource TextSecondary}" />
+                <Label Style="{StaticResource TargetHint}" Text="Im Browser gilt jede Adresse für den genauen HTTPS-Host auf allen Pfaden und Ports. Weitere Subdomains brauchen eine eigene Adresse." />
+                <VerticalStackLayout x:Name="Sites" Spacing="6" />
+                <Grid x:Name="AddSite" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <controls:FramedEntry x:Name="Website" Style="{StaticResource TargetInput}"
+                        AutomationId="AdditionalWebsite" Keyboard="Url" Placeholder="login.beispiel.de"
+                        Completed="OnAddWebsite" ReturnType="Done" />
+                    <Button Grid.Column="1" Text="Hinzufügen" Style="{StaticResource TargetButton}"
+                            AutomationId="AddAutofillWebsite" Clicked="OnAddWebsite" />
+                </Grid>
+                <Label x:Name="SiteNotice" Style="{StaticResource TargetHint}" TextColor="{StaticResource BrandWarning}" IsVisible="False" />
+                <Label Text="Manuell zugeordnete Apps" FontSize="13" FontAttributes="Bold"
+                       Margin="0,6,0,0" TextColor="{StaticResource TextSecondary}" />
+                <VerticalStackLayout x:Name="Apps" Spacing="6" />
+                <Button x:Name="ChooseApp" AutomationId="ChooseAutofillApp"
+                        Style="{StaticResource TargetButton}" Text="Installierte App auswählen" Clicked="OnChooseApp" />
+                <VerticalStackLayout x:Name="AppPicker" Spacing="8" IsVisible="False">
+                    <controls:FramedEntry x:Name="Search" Placeholder="App oder Paketname" Style="{StaticResource TargetInput}"
+                                          AutomationId="SearchAutofillApp" TextChanged="OnSearch" />
+                    <VerticalStackLayout x:Name="Matches" Spacing="6" />
+                    <Label x:Name="SearchStatus" Style="{StaticResource TargetHint}" />
+                    <Button x:Name="More" Style="{StaticResource TargetButton}" Text="Weitere Apps" Clicked="OnMore" IsVisible="False" />
+                    <Button Style="{StaticResource TargetButton}" Text="Auswahl schließen" Clicked="OnCancelApp" />
+                </VerticalStackLayout>
+                <VerticalStackLayout x:Name="Review" Spacing="8" IsVisible="False">
+                    <Label Style="{StaticResource TargetHint}" TextColor="{StaticResource BrandWarning}"
+                           Text="Diese App kann nach deiner Freigabe Anmeldedaten und verknüpfte 2FA-Codes erhalten, auch ohne Bestätigung durch die Website. Prüfe den Paketnamen und die Signatur." />
+                    <Label x:Name="Package" Style="{StaticResource TargetHint}" TextColor="{StaticResource TextSecondary}" />
+                    <Button Style="{StaticResource TargetButton}" BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"
+                            AutomationId="ConfirmAutofillApp" Text="Dieser App vertrauen" Clicked="OnConfirmApp" />
+                    <Button Style="{StaticResource TargetButton}" Text="Abbrechen" Clicked="OnCancelApp" />
+                </VerticalStackLayout>
+                <Label x:Name="AppNotice" Style="{StaticResource TargetHint}" TextColor="{StaticResource BrandWarning}" IsVisible="False" />
+            </VerticalStackLayout>
+        </VerticalStackLayout>
+    </Border>
+</ContentView>

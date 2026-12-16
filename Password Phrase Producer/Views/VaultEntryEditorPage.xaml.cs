@@ -63,6 +63,7 @@ public partial class VaultEntryEditorPage : ContentPage
         {
             _vault = Application.Current?.Handler?.MauiContext?.Services.GetService<PasswordVaultService>();
             if (_vault is not null) _vault.Locked += OnVaultLocked;
+            AutofillSettings.Load(draft, () => !_closed && !_saving && _vault?.IsUnlocked == true);
         }
         UpdateCategorySuggestions(entry.Category, false);
     }
@@ -152,6 +153,11 @@ public partial class VaultEntryEditorPage : ContentPage
         try
         {
             if (BindingContext is not PasswordVaultEntry entry) return;
+            if (!AutofillSettings.CanSave())
+            {
+                await EditorScroll.ScrollToAsync(AutofillSettings, ScrollToPosition.Start, true);
+                return;
+            }
             string[] codes = [];
             bool replaceAll = false;
             if (_kind != VaultEntryEditorKind.Data && !CodeEditor.TryGetCodes(out codes, out replaceAll))
@@ -341,6 +347,7 @@ public partial class VaultEntryEditorPage : ContentPage
     protected override bool OnBackButtonPressed()
     {
         if (TotpDialog.Cancel()) return true;
+        if (AutofillSettings.CancelSelection()) return true;
         if (_saving || CodeEditor.CancelReplacement()) return true;
         if (!_resultSource.Task.IsCompleted)
         {
@@ -374,6 +381,7 @@ public partial class VaultEntryEditorPage : ContentPage
         BindingContext = null;
         _backupCodeSnapshot = null;
         CodeEditor.Clear();
+        AutofillSettings.Clear();
         SensitivePageTextClearer.Clear(Content);
         CategorySuggestions.Clear();
         _availableCategories.Clear();

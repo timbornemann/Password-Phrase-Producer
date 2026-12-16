@@ -94,6 +94,7 @@ public partial class VaultEntryDetailPage : ContentPage
         display.BackupCodes = [];
         BindingContext = display;
         AuthenticatorRow.Entry = _changePassword is null ? null : display;
+        if (_changePassword is not null) AutofillSettings.Load(display);
         CurrentPasswordCaption.Text = _changePassword is null ? "Passwort" : "Aktuelles Passwort";
         PasswordAgeNotice.IsVisible = _changePassword is not null && _entry.IsPasswordChangeDue;
         PendingPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PendingPassword);
@@ -537,6 +538,7 @@ public partial class VaultEntryDetailPage : ContentPage
         if (_vault is not null) _vault.Locked -= OnVaultLocked;
         TotpDialog.Cancel();
         AuthenticatorRow.Entry = null;
+        AutofillSettings.Clear();
         ClearBackupCodes();
         _resultSource.TrySetResult(false);
         BindingContext = null;

@@ -124,6 +124,11 @@ public static class MauiProgram
 #if WINDOWS
         builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Windows.Services.WindowsSyncFileService>();
 #elif ANDROID
+        if (OperatingSystem.IsAndroidVersionAtLeast(36))
+        {
+            builder.Services.AddSingleton<AutofillAccessService>();
+            builder.Services.AddSingleton<Platforms.Android.Autofill.AutofillSession>();
+        }
         builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Android.Services.AndroidSyncFileService>();
 #else
         builder.Services.AddSingleton<Services.Storage.ISyncFileService, Services.Storage.UnsupportedSyncFileService>();

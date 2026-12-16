@@ -191,6 +191,8 @@
                     Text="{Binding Url}"
                     Keyboard="Url" />
 
+                <controls:AutofillAssignmentsView x:Name="AutofillSettings" IsVisible="False" Margin="0,0,0,8" />
+
                 <Label Text="Notizen" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEditor Style="{StaticResource InputEditorStyle}" Placeholder="Zusätzliche Informationen" Text="{Binding Notes}" />
 

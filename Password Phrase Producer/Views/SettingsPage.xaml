@@ -78,6 +78,25 @@
                 <Label x:Name="SettingsSectionTitle" Text="Zugriff &amp; Sicherheit"
                        FontSize="19" FontAttributes="Bold" TextColor="{StaticResource TextPrimary}" />
                 <VerticalStackLayout x:Name="SecuritySettingsSection" Spacing="14" IsVisible="True">
+                <Border x:Name="AutofillCard" IsVisible="False"
+                        BackgroundColor="{StaticResource BackgroundCard}" Padding="14"
+                        StrokeThickness="1" Stroke="{StaticResource BorderDefaultBrush}" StrokeShape="RoundRectangle 6">
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="Automatisch ausfüllen" FontSize="16" FontAttributes="Bold" TextColor="White" />
+                        <Label x:Name="AutofillStatus" TextColor="{StaticResource TextSecondary}" FontSize="13" />
+                        <Label Text="Wähle Password Phrase Producer als Autofill-Dienst. In Chrome wählst du unter Einstellungen → Autofill-Dienste die Option für einen anderen Dienst und startest Chrome neu."
+                               TextColor="{StaticResource TextTertiary}" FontSize="12" />
+                        <Button x:Name="AutofillProviderButton" Text="In Android auswählen"
+                                Clicked="OnAutofillProviderClicked" BackgroundColor="{StaticResource BrandPrimary}" TextColor="White" />
+                        <BoxView HeightRequest="1" Color="{StaticResource BorderDefault}" />
+                        <Label Text="Freigabe auf diesem Gerät" FontAttributes="Bold" TextColor="White" FontSize="14" />
+                        <Label x:Name="AutofillAccessStatus" TextColor="{StaticResource TextSecondary}" FontSize="12" />
+                        <Label Text="Bei der Einrichtung bestätigst du deine Passwörter einmalig. Die gemeinsame Biometrie gilt nur für die bereits freigeschalteten Bereiche. Für den verknüpften Code bleiben nach dem Login 60 Sekunden."
+                               TextColor="{StaticResource TextTertiary}" FontSize="12" />
+                        <Button x:Name="AutofillAccessButton" Text="Biometrie einrichten" Clicked="OnAutofillAccessClicked" />
+                        <Label x:Name="AutofillFeedback" TextColor="{StaticResource TextSecondary}" FontSize="12" IsVisible="False" />
+                    </VerticalStackLayout>
+                </Border>
                 <Border
                     BackgroundColor="{StaticResource BackgroundCard}"
                     Padding="14"

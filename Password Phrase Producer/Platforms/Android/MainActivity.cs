@@ -19,6 +19,8 @@ namespace Password_Phrase_Producer
             Platforms.Android.Services.AndroidUpdateInstaller.RecoverInterruptedSessions();
             base.OnCreate(savedInstanceState);
             Window?.SetFlags(WindowManagerFlags.Secure, WindowManagerFlags.Secure);
+            if (OperatingSystem.IsAndroidVersionAtLeast(26) && Window is { } window)
+                window.DecorView.ImportantForAutofill = ImportantForAutofill.NoExcludeDescendants;
             Current = this;
         }
 

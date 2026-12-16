@@ -10,6 +10,7 @@ A cross-platform .NET MAUI application that helps you **create strong passwords 
 - **Password Vault** for login credentials (encrypted at rest, optional biometrics).
 - **Data Vault** for additional secure entries (separate encrypted store).
 - **Authenticator (TOTP)** with manual entry or QR scanning.
+- **Android Autofill** for sign-ins and linked authenticator codes on Android 16 and later.
 - **Encrypted sync file** for merging vault/authenticator data across devices.
 - **Cross-platform UI** built with .NET MAUI for Android, iOS, macOS (Catalyst), and Windows.
 
@@ -69,7 +70,7 @@ Each linked password requires separate approval. Use the lock beside a code to r
 
 Links travel with the password through sync, backups and local transfer. Each device requires its own approval. If the Authenticator account arrives later, its link remains pending. A confirmed deletion removes the link automatically when the password vault can safely save the change. Accounts with matching names are never substituted.
 
-Update every device before sharing files that contain backup codes or links. The app reads older snapshots and sync files. It uses password snapshot and sync format 5 for code usage, undo and list replacement, version 4 for links, version 3 for backup codes alone and version 2 for entries without these features. This prevents older clients from silently losing new fields. Full backups and local transfer retain the encrypted v3 backup envelope.
+Update every device before sharing files that contain new fields. The app reads older snapshots and sync files. Password snapshots and sync files use version 6 for additional Autofill targets and their removal history, version 5 for backup code usage, undo and list replacement, version 4 for Authenticator links, version 3 for backup codes alone and version 2 for entries without these features. Older clients reject newer formats to prevent silent data loss. Full backups and local transfer retain the encrypted v3 backup envelope.
 
 A small amber exclamation mark in the Password Vault overview highlights active passwords unchanged for at least 180 days. It opens the entry details and has no popup or notification. Password change dates are encrypted with the entry and preserved by sync and backups. Editing metadata or staging a password does not reset the reminder; confirming a different active password does. For older entries without a password change date, the last recorded entry edit is used as a conservative lower bound and preserved on subsequent edits.
 
@@ -81,6 +82,20 @@ Security highlights:
   iOS and Mac Catalyst require the password until biometric key protection is implemented there.
 
 ---
+
+## Android Autofill
+
+1. On Android 16 or later, open **Einstellungen → Zugriff → Automatisch ausfüllen** and select Password Phrase Producer in Android. In Chrome, choose the option to use another provider under **Autofill services** and restart the browser.
+2. Use **Biometrie einrichten** to authorize the existing biometric settings on this device. Each area that requires a password keeps that requirement. After changing a password or biometric setting, set up the shared approval again. Existing passwords remain available.
+3. Check the URL saved in the Password Vault. Add extra sites or select installed apps under **Automatisch ausfüllen → Verwalten** in the entry editor. Review the app package and signer before trusting an app manually.
+4. Tap **Mit Passworttresor ausfüllen** on a sign-in field and confirm the target. A single match fills immediately. Multiple matches open an account picker after approval. Submit the form yourself.
+5. To include a linked Authenticator, select **Verknüpften Code mit freigeben**. Tap **Authenticator-Code einsetzen** at the next code field. The grant works once for the same account and verified login, for up to 60 seconds after password delivery. You can also authorize a code directly at an eligible code field.
+
+Each HTTPS hostname is matched exactly across all ports. Add subdomains individually. Browsers must supply an unambiguous HTTPS origin for the form and input. Unrecognized or conflicting targets stay empty. A page may start a new Android Autofill session, in which case a code needs fresh authorization.
+
+Automatic app verification requires your consent before fetching the matching site's Digital Asset Links file. The website can see the request time and IP address. Positive results are cached in memory for up to 24 hours, subject to the site's cache limits. Manual app bindings work offline and require a matching package and signing certificates. Encrypted sync, backups and local transfer carry the bindings. Biometric access, verification results and active approvals stay on the device.
+
+See [Android Autofill verification](docs/android-autofill-verification.md) for the emulator results and remaining device checks.
 
 ## 🔑 Authenticator (TOTP)
 
