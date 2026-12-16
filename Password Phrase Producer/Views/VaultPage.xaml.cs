@@ -486,6 +486,8 @@ public partial class VaultPage : ContentPage
             return;
         }
 
+        if (!_viewModel.IsUnlocked || !await SensitiveClipboard.TryCopyAsync(entry.Password)) return;
+
         // Visual feedback - find the Border element
         Border? border = null;
         if (sender is TapGestureRecognizer tapRecognizer && tapRecognizer.Parent is Border b)
@@ -501,8 +503,6 @@ public partial class VaultPage : ContentPage
         {
             await AnimateCopyButton(border);
         }
-
-        await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(entry.Password);
         await ToastService.ShowCopiedAsync("Passwort");
     }
 
@@ -518,6 +518,8 @@ public partial class VaultPage : ContentPage
             return;
         }
 
+        if (!_viewModel.IsUnlocked || !await SensitiveClipboard.TryCopyAsync(entry.Username)) return;
+
         // Visual feedback - find the Border element
         Border? border = null;
         if (sender is TapGestureRecognizer tapRecognizer && tapRecognizer.Parent is Border b)
@@ -533,8 +535,6 @@ public partial class VaultPage : ContentPage
         {
             await AnimateCopyButton(border);
         }
-
-        await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(entry.Username);
         await ToastService.ShowCopiedAsync("Benutzername");
     }
 

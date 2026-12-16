@@ -119,6 +119,8 @@ public partial class VaultEntryDetailPage : ContentPage
             return;
         }
 
+        if (_closed || _vault is { IsUnlocked: false } || !await SensitiveClipboard.TryCopyAsync(_entry.Username)) return;
+
         // Visual feedback - find the Border element
         Border? border = null;
         if (sender is TapGestureRecognizer tapRecognizer && tapRecognizer.Parent is Border b)
@@ -134,8 +136,6 @@ public partial class VaultEntryDetailPage : ContentPage
         {
             await AnimateCopyButton(border);
         }
-
-        await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(_entry.Username);
         await ToastService.ShowCopiedAsync("Benutzername");
     }
 

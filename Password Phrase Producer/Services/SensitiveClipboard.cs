@@ -11,13 +11,28 @@ public static class SensitiveClipboard
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
     private static long _generation;
 
+    public static async Task<bool> TryCopyAsync(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        try
+        {
+            await CopyAsync(value);
+            return true;
+        }
+        catch (Exception)
+        {
+            await ToastService.ShowAsync("Kopieren fehlgeschlagen. Die Zwischenablage ist nicht verfügbar.");
+            return false;
+        }
+    }
+
     public static async Task CopyAsync(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         await Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await Clipboard.Default.SetTextAsync(value).ConfigureAwait(false);
+            await MainThread.InvokeOnMainThreadAsync(() => SetSensitiveTextAsync(value)).ConfigureAwait(false);
             var generation = ++_generation;
             _ = ClearLaterAsync(ComputeDigest(value), generation);
         }
@@ -25,6 +40,37 @@ public static class SensitiveClipboard
         {
             Gate.Release();
         }
+    }
+
+    private static Task SetSensitiveTextAsync(string value)
+    {
+#if WINDOWS
+        var content = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+        content.SetText(value);
+        var options = new global::Windows.ApplicationModel.DataTransfer.ClipboardContentOptions
+        {
+            IsAllowedInHistory = false,
+            IsRoamable = false
+        };
+        if (!global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(content, options))
+            throw new InvalidOperationException("Die Zwischenablage ist belegt.");
+        return Task.CompletedTask;
+#elif ANDROID
+        var clipboard = Platform.AppContext.GetSystemService(global::Android.Content.Context.ClipboardService)
+            as global::Android.Content.ClipboardManager ?? throw new InvalidOperationException();
+        using var clip = global::Android.Content.ClipData.NewPlainText(string.Empty, value)
+            ?? throw new InvalidOperationException();
+        if (OperatingSystem.IsAndroidVersionAtLeast(24) && clip.Description is { } description)
+        {
+            using var extras = new global::Android.OS.PersistableBundle();
+            extras.PutBoolean("android.content.extra.IS_SENSITIVE", true);
+            description.Extras = extras;
+        }
+        clipboard.PrimaryClip = clip;
+        return Task.CompletedTask;
+#else
+        return Clipboard.Default.SetTextAsync(value);
+#endif
     }
 
     private static async Task ClearLaterAsync(byte[] expectedDigest, long generation)

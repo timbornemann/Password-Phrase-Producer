@@ -23,8 +23,7 @@ public sealed class PasswordValueView : ContentView
         var copy = CreateButton("copy.png", "Passwort kopieren");
         copy.Clicked += async (_, _) =>
         {
-            if (string.IsNullOrEmpty(Value)) return;
-            await SensitiveClipboard.CopyAsync(Value);
+            if (!await SensitiveClipboard.TryCopyAsync(Value)) return;
             await ToastService.ShowCopiedAsync("Passwort");
         };
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitionCollection(new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Auto)), ColumnSpacing = 8 };

@@ -369,17 +369,7 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
 
         // The last UI tick can be in the previous TOTP interval.
         var current = _totpService.GenerateCode(item.Entry);
-        if (current is null) return;
-        try
-        {
-            await SensitiveClipboard.CopyAsync(current.Code);
-        }
-        catch (Exception)
-        {
-            if (_isActive && _totpService.IsUnlocked && GetCurrentPage() is { } page)
-                await page.DisplayAlert("Fehler", "Der Code konnte nicht kopiert werden.", "OK");
-            return;
-        }
+        if (current is null || !await SensitiveClipboard.TryCopyAsync(current.Code)) return;
         if (!_isActive || !_totpService.IsUnlocked || item.Entry.Secret is null) return;
 
         // Visual feedback for copy button + toast (match Vault behavior)
