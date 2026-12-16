@@ -33,7 +33,7 @@ public sealed class RecoveryChallengePage : ContentPage
         var submit = new Button { Text = "Antworten einmalig abgeben", BackgroundColor = Color.FromArgb("#536D81"), TextColor = Colors.White };
         submit.Clicked += OnSubmit;
         var cancel = new Button { Text = "Abbrechen" };
-        cancel.Clicked += async (_, _) => await CloseAsync(false);
+        cancel.Clicked += async (_, _) => { if (!_busy) await CloseAsync(false); };
         _form.Children.Add(new Label
         {
             Text = "Nur eine Abgabe ist möglich. Eine falsche Antwort verbraucht diesen Notzugang. Richtige Antworten geben zwei weitere Passwortversuche frei.",
@@ -59,6 +59,7 @@ public sealed class RecoveryChallengePage : ContentPage
         try
         {
             var prompts = await _questions.GetPromptAsync();
+            if (_closed.Task.IsCompleted) return;
             for (var i = 0; i < 3; i++)
             {
                 var index = i;
@@ -90,8 +91,10 @@ public sealed class RecoveryChallengePage : ContentPage
         {
             if (!await DisplayAlert("Einziger Versuch",
                     "Eine falsche Abgabe verbraucht den Notzugang dieses Tresors dauerhaft, bis er in den Einstellungen erneut aktiviert wird.",
-                    "Abgeben", "Zurück")) return;
-            if (await _questions.RedeemAsync(_access, submission))
+                    "Abgeben", "Zurück") || _closed.Task.IsCompleted) return;
+            var redeemed = await _questions.RedeemAsync(_access, submission);
+            if (_closed.Task.IsCompleted) return;
+            if (redeemed)
             {
                 await DisplayAlert("Zwei Versuche freigegeben", "Gib jetzt das richtige Passwort ein.", "OK");
                 await CloseAsync(true);
@@ -99,6 +102,7 @@ public sealed class RecoveryChallengePage : ContentPage
             }
 
             var status = await _gate.GetStatusAsync(_access);
+            if (_closed.Task.IsCompleted) return;
             await DisplayAlert("Notzugang nicht verfügbar",
                 status.RecoveryUsed ? "Die Angaben stimmen nicht. Dieser Notzugang ist verbraucht." :
                     "Die Sperrzeit ist inzwischen abgelaufen. Melde dich normal an.", "OK");
@@ -110,15 +114,19 @@ public sealed class RecoveryChallengePage : ContentPage
 
     private async Task CloseAsync(bool redeemed)
     {
-        _closed.TrySetResult(redeemed);
+        if (!_closed.TrySetResult(redeemed)) return;
         await Navigation.PopModalAsync();
     }
+
+    protected override bool OnBackButtonPressed() => _busy || base.OnBackButtonPressed();
 
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
         _firstName.Text = _lastName.Text = string.Empty;
-        foreach (var picker in _answerPickers) picker.SelectedIndex = -1;
+        _birthDate.Date = DateTime.Today;
+        _birthDateSelected = false;
+        foreach (var picker in _answerPickers) picker.Items.Clear();
         _closed.TrySetResult(false);
     }
 }

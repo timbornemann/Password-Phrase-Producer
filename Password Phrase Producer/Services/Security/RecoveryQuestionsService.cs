@@ -138,27 +138,32 @@ public sealed class RecoveryQuestionsService : IRecoveryQuestionsService
         ArgumentNullException.ThrowIfNull(submission);
         // Incomplete forms do not spend the sole answer submission.
         if (string.IsNullOrWhiteSpace(submission.FirstName) || string.IsNullOrWhiteSpace(submission.LastName) ||
-            submission.BirthDate == default || submission.SelectedChoices?.Length != 3 ||
+            submission.BirthDate == default || submission.BirthDate > DateOnly.FromDateTime(DateTime.Today) ||
+            submission.SelectedChoices?.Length != 3 ||
             submission.SelectedChoices.Any(choice => choice is < 0 or > 4))
             throw new ArgumentException("Bitte alle Angaben ausfüllen.", nameof(submission));
 
-        var record = await LoadRecordAsync().ConfigureAwait(false)
-                     ?? throw new InvalidOperationException("Sicherheitsfragen sind nicht eingerichtet.");
-        return await _gate.RedeemRecoveryAsync(access, async () =>
+        // Read and validate the key once before spending the one-time submission.
+        // Keep configuration changes from replacing the questions while checking.
+        await _saveMutex.WaitAsync().ConfigureAwait(false);
+        try
         {
-            var keyText = await _store.ReadAsync(KeyPrefix + record.KeyId).ConfigureAwait(false)
-                          ?? throw new InvalidDataException("Der Frageschlüssel fehlt.");
-            var key = Convert.FromBase64String(keyText);
+            var record = await LoadRecordAsync(validateKey: false).ConfigureAwait(false)
+                         ?? throw new InvalidOperationException("Sicherheitsfragen sind nicht eingerichtet.");
+            var key = await ReadKeyAsync(record).ConfigureAwait(false);
             try
             {
-                if (key.Length != 32) throw new InvalidDataException("Der Frageschlüssel ist beschädigt.");
-                var actual = ComputeDigest(key, submission.FirstName, submission.LastName, submission.BirthDate,
-                    record.Questions, submission.SelectedChoices);
-                var expected = Convert.FromBase64String(record.Digest);
-                return CryptographicOperations.FixedTimeEquals(actual, expected);
+                return await _gate.RedeemRecoveryAsync(access, () =>
+                {
+                    var actual = ComputeDigest(key, submission.FirstName, submission.LastName, submission.BirthDate,
+                        record.Questions, submission.SelectedChoices);
+                    var expected = Convert.FromBase64String(record.Digest);
+                    return Task.FromResult(CryptographicOperations.FixedTimeEquals(actual, expected));
+                }).ConfigureAwait(false);
             }
             finally { CryptographicOperations.ZeroMemory(key); }
-        }).ConfigureAwait(false);
+        }
+        finally { _saveMutex.Release(); }
     }
 
     public async Task RearmAsync(ProtectedAccess access)
@@ -170,7 +175,7 @@ public sealed class RecoveryQuestionsService : IRecoveryQuestionsService
         await _gate.RearmRecoveryAsync(access).ConfigureAwait(false);
     }
 
-    private async Task<StoredRecord?> LoadRecordAsync()
+    private async Task<StoredRecord?> LoadRecordAsync(bool validateKey = true)
     {
         var json = await _store.ReadAsync(RecordKey).ConfigureAwait(false);
         if (json is null) return null;
@@ -185,17 +190,24 @@ public sealed class RecoveryQuestionsService : IRecoveryQuestionsService
                                       q.Choices.Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 5) ||
             !TryDecodeDigest(record.Digest))
             throw new InvalidDataException("Sicherheitsfragen sind beschädigt.");
+        if (validateKey)
+        {
+            var key = await ReadKeyAsync(record).ConfigureAwait(false);
+            CryptographicOperations.ZeroMemory(key);
+        }
+        return record;
+    }
+
+    private async Task<byte[]> ReadKeyAsync(StoredRecord record)
+    {
         var keyText = await _store.ReadAsync(KeyPrefix + record.KeyId).ConfigureAwait(false);
         if (keyText is null) throw new InvalidDataException("Der Frageschlüssel fehlt.");
         byte[] key;
         try { key = Convert.FromBase64String(keyText); }
         catch (FormatException ex) { throw new InvalidDataException("Der Frageschlüssel ist beschädigt.", ex); }
-        try
-        {
-            if (key.Length != 32) throw new InvalidDataException("Der Frageschlüssel ist beschädigt.");
-        }
-        finally { CryptographicOperations.ZeroMemory(key); }
-        return record;
+        if (key.Length == 32) return key;
+        CryptographicOperations.ZeroMemory(key);
+        throw new InvalidDataException("Der Frageschlüssel ist beschädigt.");
     }
 
     private static bool TryDecodeDigest(string? value)
@@ -208,8 +220,9 @@ public sealed class RecoveryQuestionsService : IRecoveryQuestionsService
     {
         ArgumentNullException.ThrowIfNull(setup);
         if (string.IsNullOrWhiteSpace(setup.FirstName) || string.IsNullOrWhiteSpace(setup.LastName) ||
-            setup.BirthDate == default || setup.BirthDate > DateOnly.FromDateTime(DateTime.UtcNow) ||
-            setup.Questions?.Length != 3 || setup.Questions.Select(q => q.QuestionId).Distinct().Count() != 3)
+            setup.BirthDate == default || setup.BirthDate > DateOnly.FromDateTime(DateTime.Today) ||
+            setup.Questions?.Length != 3 || setup.Questions.Any(q => q is null) ||
+            setup.Questions.Select(q => q.QuestionId).Distinct().Count() != 3)
             throw new ArgumentException("Vorname, Nachname, Geburtsdatum und drei verschiedene Fragen sind erforderlich.");
         foreach (var question in setup.Questions)
         {

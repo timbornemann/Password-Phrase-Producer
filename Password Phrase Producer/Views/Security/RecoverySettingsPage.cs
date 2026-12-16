@@ -142,6 +142,7 @@ public sealed class RecoverySettingsPage : ContentPage
     private void ClearForm()
     {
         _firstName.Text = _lastName.Text = string.Empty;
+        _birthDate.Date = DateTime.Today;
         _birthDateSelected = false;
         foreach (var picker in _questionPickers) picker.SelectedIndex = -1;
         foreach (var picker in _correctPickers) picker.SelectedIndex = -1;
@@ -150,10 +151,12 @@ public sealed class RecoverySettingsPage : ContentPage
 
     private async Task CloseAsync()
     {
+        if (_busy || !_closed.TrySetResult()) return;
         ClearForm();
-        _closed.TrySetResult();
         await Navigation.PopModalAsync();
     }
+
+    protected override bool OnBackButtonPressed() => _busy || base.OnBackButtonPressed();
 
     protected override void OnDisappearing()
     {

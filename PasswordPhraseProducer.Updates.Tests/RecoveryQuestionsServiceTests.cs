@@ -95,8 +95,26 @@ public sealed class RecoveryQuestionsServiceTests
         await LockAsync(gate, ProtectedAccess.App);
         await Assert.ThrowsAsync<ArgumentException>(() => service.RedeemAsync(ProtectedAccess.App,
             new RecoverySubmission("", "Beispiel", new DateOnly(1990, 1, 2), [1, 3, 4])));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RedeemAsync(ProtectedAccess.App,
+            new RecoverySubmission("Eva", "Beispiel", DateOnly.MaxValue, [1, 3, 4])));
         Assert.True(await service.RedeemAsync(ProtectedAccess.App,
             new RecoverySubmission("Eva", "Beispiel", new DateOnly(1990, 1, 2), [1, 3, 4])));
+    }
+
+    [Fact]
+    public async Task KeyReadFailureDoesNotSpendSubmissionAndRetryNeedsOnlyOneRead()
+    {
+        var store = new MemoryStore();
+        var gate = new UnlockAttemptGate(new MemoryAttemptStore());
+        var service = new RecoveryQuestionsService(store, new FakeAuthorizer { AllOpen = true }, gate);
+        await service.ConfigureAsync(Setup());
+        await LockAsync(gate, ProtectedAccess.App);
+        var submission = new RecoverySubmission("Eva", "Beispiel", new DateOnly(1990, 1, 2), [1, 3, 4]);
+        store.KeyReadsAvailable = 0;
+        await Assert.ThrowsAsync<IOException>(() => service.RedeemAsync(ProtectedAccess.App, submission));
+        Assert.True((await gate.GetStatusAsync(ProtectedAccess.App)).CanUseRecovery);
+        store.KeyReadsAvailable = 1;
+        Assert.True(await service.RedeemAsync(ProtectedAccess.App, submission));
     }
 
     [Fact]
@@ -156,7 +174,13 @@ public sealed class RecoveryQuestionsServiceTests
     private sealed class MemoryStore : IRecoveryQuestionStore
     {
         public Dictionary<string, string> Data { get; } = new();
-        public Task<string?> ReadAsync(string key) => Task.FromResult(Data.GetValueOrDefault(key));
+        public int KeyReadsAvailable { get; set; } = int.MaxValue;
+        public Task<string?> ReadAsync(string key)
+        {
+            if (key.StartsWith("RecoveryQuestionsKey_V1_", StringComparison.Ordinal) && KeyReadsAvailable-- <= 0)
+                throw new IOException("Secure storage unavailable.");
+            return Task.FromResult(Data.GetValueOrDefault(key));
+        }
         public Task WriteAsync(string key, string value) { Data[key] = value; return Task.CompletedTask; }
         public void Remove(string key) => Data.Remove(key);
     }
