@@ -147,12 +147,35 @@ public sealed class UnlockAttemptGateTests
     }
 
     [Fact]
-    public async Task DamagedStoredStateFailsClosed()
+    public async Task SetupAndLegacyCountersDetectMissingStateAfterRestart()
     {
         var store = new MemoryStore();
-        await store.WriteAsync("UnlockAttemptState_V1_App", "{invalid-json");
+        await new UnlockAttemptGate(store).ResetAsync(ProtectedAccess.App);
+        Assert.NotNull(await store.ReadAsync("UnlockAttemptInitialized_V1_App"));
+
+        // Earlier setup versions wrote a complete counter without a marker.
+        store.Remove("UnlockAttemptInitialized_V1_App");
+        var restarted = new UnlockAttemptGate(store);
+        Assert.Equal(4, (await restarted.GetStatusAsync(ProtectedAccess.App)).PasswordAttemptsRemaining);
+        store.Remove("UnlockAttemptState_V1_App");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new UnlockAttemptGate(store).GetStatusAsync(ProtectedAccess.App));
+    }
+
+    [Theory]
+    [InlineData("{invalid-json")]
+    [InlineData("{}")]
+    [InlineData("""{"Version":1,"Remaining":4}""")]
+    [InlineData("""{"Version":1,"Remaining":0,"BiometricFailures":0,"LockoutCount":1,"LockedUntilUtcTicks":9223372036854775807,"PasswordOnly":false,"RecoveryUsed":false}""")]
+    public async Task DamagedStoredStateFailsClosed(string json)
+    {
+        var store = new MemoryStore();
+        await store.WriteAsync("UnlockAttemptState_V1_App", json);
         var gate = new UnlockAttemptGate(store);
+        var locked = false;
+        gate.LockedOut += access => locked |= access == ProtectedAccess.App;
         await Assert.ThrowsAsync<InvalidDataException>(() => gate.GetStatusAsync(ProtectedAccess.App));
+        Assert.True(locked);
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             gate.RunPasswordAsync(ProtectedAccess.App, () => Task.FromResult(true)));
     }

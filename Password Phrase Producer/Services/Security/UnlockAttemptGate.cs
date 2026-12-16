@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Password_Phrase_Producer.Services.Security;
 
@@ -63,6 +64,7 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
     private readonly IUnlockAttemptStore _store;
     private readonly TimeProvider _clock;
     private readonly SemaphoreSlim[] _mutexes = Enumerable.Range(0, 4).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private readonly bool[] _markerChecked = new bool[4];
 
     public event Action<ProtectedAccess>? LockedOut;
 
@@ -201,7 +203,11 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
     {
         var mutex = Mutex(access);
         await mutex.WaitAsync().ConfigureAwait(false);
-        try { await SaveAsync(access, new AttemptState()).ConfigureAwait(false); }
+        try
+        {
+            await SaveAsync(access, new AttemptState()).ConfigureAwait(false);
+            await EnsureMarkerAsync(access).ConfigureAwait(false);
+        }
         finally { mutex.Release(); }
     }
 
@@ -222,7 +228,7 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
     private void StartLockout(AttemptState state)
     {
         var duration = LockoutDurations[Math.Min(state.LockoutCount, LockoutDurations.Length - 1)];
-        state.LockoutCount++;
+        if (state.LockoutCount < LockoutDurations.Length) state.LockoutCount++;
         state.LockedUntilUtcTicks = _clock.GetUtcNow().Add(duration).UtcTicks;
         state.Remaining = 0;
         state.PasswordOnly = false;
@@ -246,8 +252,6 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
             }
             state = new AttemptState();
             await SaveAsync(access, state).ConfigureAwait(false);
-            try { await _store.WriteAsync(MarkerPrefix + access, "1").ConfigureAwait(false); }
-            catch { LockedOut?.Invoke(access); throw; }
         }
         else
         {
@@ -258,12 +262,15 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
                 throw new InvalidDataException("Der Entsperrzähler ist beschädigt.", ex);
             }
             if (state.Version != 1 || state.Remaining is < 0 or > 4 || state.BiometricFailures is < 0 or > 2 ||
-                state.LockoutCount < 0 || state.LockedUntilUtcTicks < 0)
+                state.LockoutCount < 0 || state.LockedUntilUtcTicks < 0 ||
+                state.LockedUntilUtcTicks > DateTimeOffset.MaxValue.UtcTicks ||
+                state.LockedUntilUtcTicks != 0 && state.Remaining != 0)
             {
                 LockedOut?.Invoke(access);
                 throw new InvalidDataException("Der Entsperrzähler ist beschädigt.");
             }
         }
+        await EnsureMarkerAsync(access).ConfigureAwait(false);
 
         if (state.LockedUntilUtcTicks == 0 && state.Remaining == 0)
         {
@@ -282,6 +289,21 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
             await SaveAsync(access, state).ConfigureAwait(false);
         }
         return state;
+    }
+
+    // Older versions created the counter without its marker during setup.
+    // Backfill under the domain lock, without extra storage reads on each timer tick.
+    private async Task EnsureMarkerAsync(ProtectedAccess access)
+    {
+        if (_markerChecked[(int)access]) return;
+        try
+        {
+            var key = MarkerPrefix + access;
+            if (await _store.ReadAsync(key).ConfigureAwait(false) is null)
+                await _store.WriteAsync(key, "1").ConfigureAwait(false);
+            _markerChecked[(int)access] = true;
+        }
+        catch { LockedOut?.Invoke(access); throw; }
     }
 
     private async Task SaveAsync(ProtectedAccess access, AttemptState state)
@@ -304,12 +326,12 @@ public sealed class UnlockAttemptGate : IUnlockAttemptGate
 
     private sealed class AttemptState
     {
-        public int Version { get; set; } = 1;
-        public int Remaining { get; set; } = 4;
-        public int BiometricFailures { get; set; }
-        public int LockoutCount { get; set; }
-        public long LockedUntilUtcTicks { get; set; }
-        public bool PasswordOnly { get; set; }
-        public bool RecoveryUsed { get; set; }
+        [JsonRequired] public int Version { get; set; } = 1;
+        [JsonRequired] public int Remaining { get; set; } = 4;
+        [JsonRequired] public int BiometricFailures { get; set; }
+        [JsonRequired] public int LockoutCount { get; set; }
+        [JsonRequired] public long LockedUntilUtcTicks { get; set; }
+        [JsonRequired] public bool PasswordOnly { get; set; }
+        [JsonRequired] public bool RecoveryUsed { get; set; }
     }
 }
