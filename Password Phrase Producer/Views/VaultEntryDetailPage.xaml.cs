@@ -80,6 +80,7 @@ public partial class VaultEntryDetailPage : ContentPage
     {
         ClearBackupCodes();
         BindingContext = _entry;
+        AuthenticatorRow.Entry = _changePassword is null ? null : _entry;
         CurrentPasswordCaption.Text = _changePassword is null ? "Passwort" : "Aktuelles Passwort";
         PasswordAgeNotice.IsVisible = _changePassword is not null && _entry.IsPasswordChangeDue;
         PendingPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PendingPassword);
@@ -90,6 +91,13 @@ public partial class VaultEntryDetailPage : ContentPage
         for (var index = 0; index < _entry.BackupCodes.Length; index++)
             BackupCodeRows.Add(new BackupCodeRow(index, ToggleBackupCode));
         BackupCodesSection.IsVisible = true;
+    }
+
+    private void OnReleaseTotp(object? sender, EventArgs e)
+    {
+        if (_closed || _changing || _vault?.IsUnlocked != true) return;
+        HideBackupCode();
+        TotpDialog.Release(AuthenticatorRow);
     }
 
     private void ToggleBackupCode(BackupCodeRow row)
@@ -307,6 +315,7 @@ public partial class VaultEntryDetailPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
+        if (TotpDialog.Cancel()) return true;
         Finish();
         return true;
     }
@@ -327,6 +336,8 @@ public partial class VaultEntryDetailPage : ContentPage
     {
         _closed = true;
         if (_vault is not null) _vault.Locked -= OnVaultLocked;
+        TotpDialog.Cancel();
+        AuthenticatorRow.Entry = null;
         ClearBackupCodes();
         _resultSource.TrySetResult(false);
         BindingContext = null;

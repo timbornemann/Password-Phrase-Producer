@@ -55,7 +55,17 @@ Password Vault entries can use any generation method directly from the editor. G
 
 Each Password Vault entry can optionally hold recovery codes issued by the account provider. Expand **Backup-Codes** while adding or editing an entry. Type a code or use **Liste einfügen** with one code per line. The editor keeps existing codes hidden and lets you remove them by number. Open the entry details and tap the eye beside a code to reveal it. Revealing another code hides the previous one.
 
-Update every device before sharing files that contain backup codes. The app reads legacy snapshots and sync files. It writes password snapshot schema 3 and sync header version 3 when backup codes are present, so older versions cannot silently discard them. Files without codes continue to use version 2. Full backups and local transfer retain the encrypted v3 backup envelope.
+### Linked Authenticator codes
+
+Select **Verknüpfen** in the password editor and authenticate with the Authenticator password or its configured biometrics. Search existing accounts by issuer, account or category and save the entry. The password stores only the Authenticator entry ID. Selecting an account does not reveal or copy its code.
+
+Use **Freigeben und kopieren** below the password to approve and copy the current code. Tap the digits to copy again. The tile and details share the same live code and countdown. Refreshing the display leaves the clipboard unchanged. The app attempts to remove its unchanged copy after 30 seconds or at code expiry, whichever comes first. Background restrictions can delay cleanup until the app resumes.
+
+Each linked password requires separate approval. Use the lock beside a code to revoke it individually. Leaving or locking the Password Vault or putting the app to sleep ends all approvals. Anyone with access to the open vault can see approved codes. Reading the encrypted Authenticator snapshot briefly decrypts the full set inside the service. Only approved keys remain in session memory, and the Authenticator stays locked for normal access.
+
+Links travel with the password through sync, backups and local transfer. Each device requires its own approval. If the Authenticator account arrives later, its link remains pending. A confirmed deletion removes the link automatically when the password vault can safely save the change. Accounts with matching names are never substituted.
+
+Update every device before sharing files that contain backup codes or links. The app reads older snapshots and sync files. It uses password snapshot and sync format 4 for links, version 3 for backup codes alone and version 2 for entries without either feature. This prevents older clients from silently losing new fields. Full backups and local transfer retain the encrypted v3 backup envelope.
 
 A small amber exclamation mark in the Password Vault overview highlights active passwords unchanged for at least 180 days. It opens the entry details and has no popup or notification. Password change dates are encrypted with the entry and preserved by sync and backups. Editing metadata or staging a password does not reset the reminder; confirming a different active password does. For older entries without a password change date, the last recorded entry edit is used as a conservative lower bound and preserved on subsequent edits.
 

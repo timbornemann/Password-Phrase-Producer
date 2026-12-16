@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentView
+    x:Class="Password_Phrase_Producer.Views.Dialogs.LinkedTotpDialog"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+    xmlns:security="clr-namespace:Password_Phrase_Producer.Services.Security"
+    AutomationId="LinkedTotpDialog" IsVisible="False"
+    BackgroundColor="{StaticResource BackgroundOverlay}" ZIndex="2000" Padding="16">
+    <Border x:Name="Card" VerticalOptions="Center" MaximumWidthRequest="440"
+            Stroke="{StaticResource BorderDefaultBrush}" StrokeShape="RoundRectangle 8"
+            BackgroundColor="{StaticResource BackgroundCard}" Padding="18">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="14">
+            <Label x:Name="Heading" Text="Authenticator" FontSize="18" FontAttributes="Bold"
+                   TextColor="{StaticResource TextPrimary}" SemanticProperties.HeadingLevel="Level1" />
+
+            <ScrollView x:Name="Confirmation" Grid.Row="1">
+                <VerticalStackLayout Spacing="12">
+                    <Label x:Name="Purpose" TextColor="{StaticResource TextSecondary}" FontSize="14" />
+                    <ActivityIndicator x:Name="Working" IsVisible="False" Color="{StaticResource BrandAccent}" />
+                    <Label x:Name="Problem" AutomationId="LinkedTotpError" IsVisible="False"
+                           TextColor="{StaticResource BrandError}" FontSize="13" />
+                    <VerticalStackLayout x:Name="PasswordForm" IsVisible="False" Spacing="10">
+                        <controls:FramedEntry x:Name="Password" AutomationId="LinkedTotpPassword"
+                                             Placeholder="Authenticator-Passwort" IsPassword="True"
+                                             IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                                             SemanticProperties.Description="Authenticator-Passwort"
+                                             BackgroundColor="{StaticResource BackgroundInput}" TextColor="White"
+                                             PlaceholderColor="{StaticResource TextMuted}" FontSize="14"
+                                             HeightRequest="44" ReturnType="Done" Completed="OnSubmit" />
+                        <Button x:Name="Submit" AutomationId="LinkedTotpSubmit" Clicked="OnSubmit"
+                                Style="{StaticResource PrimaryButtonStyle}" FontSize="14" />
+                    </VerticalStackLayout>
+                </VerticalStackLayout>
+            </ScrollView>
+
+            <Grid x:Name="PickerPanel" Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="10" IsVisible="False">
+                <controls:FramedEntry x:Name="Search" AutomationId="LinkedTotpSearch"
+                                      Placeholder="Aussteller, Konto oder Kategorie"
+                                      SemanticProperties.Description="Authenticator-Konto suchen"
+                                      IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                                      BackgroundColor="{StaticResource BackgroundInput}" TextColor="White"
+                                      PlaceholderColor="{StaticResource TextMuted}" FontSize="14"
+                                      HeightRequest="44" ReturnType="Search" TextChanged="OnSearchChanged" />
+                <CollectionView x:Name="Accounts" Grid.Row="1" AutomationId="LinkedTotpAccounts"
+                                SelectionMode="Single" SelectionChanged="OnAccountSelected">
+                    <CollectionView.ItemTemplate>
+                        <DataTemplate x:DataType="security:LinkedTotpAccount">
+                            <Border StrokeThickness="0" StrokeShape="RoundRectangle 5" Padding="12,10"
+                                    Margin="0,0,0,6" BackgroundColor="{StaticResource BackgroundInput}">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                    <VerticalStackLayout Spacing="3">
+                                        <Label Text="{Binding Issuer}" FontAttributes="Bold" FontSize="14"
+                                               TextColor="{StaticResource TextPrimary}" LineBreakMode="CharacterWrap" />
+                                        <Label Text="{Binding AccountName}" FontSize="13"
+                                               TextColor="{StaticResource TextSecondary}" LineBreakMode="CharacterWrap" />
+                                        <Label Text="{Binding Category}" FontSize="11"
+                                               TextColor="{StaticResource BrandAccent}" LineBreakMode="CharacterWrap" />
+                                    </VerticalStackLayout>
+                                    <Image Grid.Column="1" Source="chevronright.png" WidthRequest="14" HeightRequest="14" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </CollectionView.ItemTemplate>
+                    <CollectionView.EmptyView>
+                        <Label Text="Kein passendes Konto gefunden." TextColor="{StaticResource TextTertiary}"
+                               FontSize="13" Margin="4,12" />
+                    </CollectionView.EmptyView>
+                </CollectionView>
+            </Grid>
+
+            <Button x:Name="CancelButton" Grid.Row="2" AutomationId="LinkedTotpCancel"
+                    Style="{StaticResource SecondaryButtonStyle}" HeightRequest="42" Padding="8,4"
+                    Text="Abbrechen" Clicked="OnCancel" />
+        </Grid>
+    </Border>
+</ContentView>

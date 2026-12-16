@@ -94,6 +94,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<DataVaultService>();
         builder.Services.AddSingleton<TotpEncryptionService>();
         builder.Services.AddSingleton<TotpService>();
+        builder.Services.AddSingleton<LinkedTotpService>();
         builder.Services.AddSingleton<IBiometricAuthenticationService, BiometricAuthenticationService>();
         builder.Services.AddSingleton<IUnlockAttemptStore, SecureUnlockAttemptStore>();
         builder.Services.AddSingleton<IUnlockAttemptGate, UnlockAttemptGate>();

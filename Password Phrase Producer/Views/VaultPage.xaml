@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:converters="clr-namespace:Password_Phrase_Producer.Converters"
     xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+    xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
     xmlns:models="clr-namespace:Password_Phrase_Producer.Models"
     xmlns:viewmodels="clr-namespace:Password_Phrase_Producer.ViewModels"
     Padding="0"
@@ -380,8 +381,8 @@
                                     </Grid>
 
                                     <!-- Password Row -->
+                                    <VerticalStackLayout Grid.Row="2" Spacing="8">
                                     <Grid
-                                        Grid.Row="2"
                                         ColumnDefinitions="Auto,*"
                                         ColumnSpacing="10"
                                         IsVisible="{Binding Password, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">
@@ -460,6 +461,9 @@
                                             </Border>
                                         </Grid>
                                     </Grid>
+
+                                    <controls:LinkedTotpRow Entry="{Binding .}" ReleaseRequested="OnReleaseTotp" />
+                                    </VerticalStackLayout>
 
                                     <!-- URL Row -->
                                     <Grid
@@ -727,5 +731,6 @@
                 </Grid>
             </ScrollView>
         </Grid>
+        <dialogs:LinkedTotpDialog x:Name="TotpDialog" />
     </Grid>
 </ContentPage>

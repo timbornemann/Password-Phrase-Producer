@@ -5,6 +5,7 @@
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+    xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
     Shell.NavBarIsVisible="False">
     <ContentPage.Resources>
         <ResourceDictionary>
@@ -159,6 +160,28 @@
                 <Label x:Name="PendingPasswordHint" Text="Beim Speichern übernehmen oder vormerken. Das bisherige Passwort bleibt in den Details erhalten."
                        FontSize="11" TextColor="{StaticResource TextTertiary}" IsVisible="False" />
 
+                <Border x:Name="AuthenticatorSection" IsVisible="False" Margin="0,4,0,0"
+                        Padding="12" BackgroundColor="{StaticResource BackgroundCard}"
+                        StrokeThickness="0" StrokeShape="RoundRectangle 6">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <VerticalStackLayout Spacing="3" VerticalOptions="Center">
+                            <Label Text="Authenticator · 2FA" FontSize="13" FontAttributes="Bold"
+                                   TextColor="{StaticResource TextSecondary}" />
+                            <Label x:Name="LinkStatus" AutomationId="AuthenticatorLinkStatus" FontSize="12"
+                                   TextColor="{StaticResource TextTertiary}" LineBreakMode="CharacterWrap" />
+                        </VerticalStackLayout>
+                        <Button Grid.Column="1" x:Name="LinkButton" AutomationId="LinkAuthenticator"
+                                Clicked="OnLinkAuthenticator" Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="10,6" FontSize="13" FontAttributes="Bold" HeightRequest="42" />
+                        <ImageButton Grid.Column="2" x:Name="UnlinkButton" AutomationId="UnlinkAuthenticator"
+                                     Source="x.png" HeightRequest="42" WidthRequest="42" Padding="13" CornerRadius="4"
+                                     BackgroundColor="{StaticResource IconButtonDestructive}"
+                                     Clicked="OnUnlinkAuthenticator" IsVisible="False"
+                                     SemanticProperties.Description="2FA-Verknüpfung entfernen"
+                                     ToolTipProperties.Text="Verknüpfung entfernen" />
+                    </Grid>
+                </Border>
+
                 <controls:BackupCodeEditor x:Name="CodeEditor" IsVisible="False" Margin="0,4,0,8" />
 
                 <Label Text="URL" Style="{StaticResource FieldLabelStyle}" />
@@ -193,5 +216,6 @@
                 </Grid>
             </VerticalStackLayout>
         </ScrollView>
+        <dialogs:LinkedTotpDialog x:Name="TotpDialog" Grid.RowSpan="2" />
     </Grid>
 </ContentPage>

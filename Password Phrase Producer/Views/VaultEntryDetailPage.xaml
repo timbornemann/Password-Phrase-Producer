@@ -5,6 +5,7 @@
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+    xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
     Shell.NavBarIsVisible="False">
     <ContentPage.Resources>
         <ResourceDictionary>
@@ -158,6 +159,8 @@
                                    TextColor="{StaticResource TextTertiary}" IsVisible="False" />
                         </VerticalStackLayout>
 
+                        <controls:LinkedTotpRow x:Name="AuthenticatorRow" ReleaseRequested="OnReleaseTotp" />
+
                         <VerticalStackLayout x:Name="PendingPasswordSection" Spacing="8" IsVisible="False">
                             <Label Text="Neues Passwort · vorgemerkt" Style="{StaticResource FieldLabelStyle}" />
                             <controls:PasswordValueView Value="{Binding PendingPassword}" />
@@ -287,6 +290,7 @@
                 HeightRequest="44"
                 Clicked="OnCloseClicked" />
         </Border>
+        <dialogs:LinkedTotpDialog x:Name="TotpDialog" Grid.RowSpan="3" />
     </Grid>
 </ContentPage>
 

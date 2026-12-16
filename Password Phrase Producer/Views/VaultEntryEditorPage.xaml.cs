@@ -40,6 +40,8 @@ public partial class VaultEntryEditorPage : ContentPage
         var draft = entry.Clone();
         if (kind != VaultEntryEditorKind.Data)
         {
+            AuthenticatorSection.IsVisible = true;
+            RefreshAuthenticatorLink(draft);
             CodeEditor.LoadCodes(draft.BackupCodes);
             CodeEditor.IsVisible = true;
             draft.BackupCodes = [];
@@ -141,7 +143,7 @@ public partial class VaultEntryEditorPage : ContentPage
 
     private async void OnSaveClicked(object? sender, EventArgs e)
     {
-        if (_saving || _closed || _kind != VaultEntryEditorKind.Data && _vault?.IsUnlocked != true) return;
+        if (_saving || _closed || TotpDialog.IsVisible || _kind != VaultEntryEditorKind.Data && _vault?.IsUnlocked != true) return;
         _saving = true;
         try
         {
@@ -179,6 +181,32 @@ public partial class VaultEntryEditorPage : ContentPage
             _resultSource.TrySetResult(new VaultEntryEditorResult(result, confirmPasswordChange));
         }
         finally { _saving = false; }
+    }
+
+    private void RefreshAuthenticatorLink(PasswordVaultEntry draft, string? selected = null)
+    {
+        var linked = draft.AuthenticatorEntryId.HasValue;
+        LinkButton.Text = linked ? "Ändern" : "Verknüpfen";
+        UnlinkButton.IsVisible = linked;
+        LinkStatus.Text = selected ?? (linked ? "Konto verknüpft" : "Optional");
+    }
+
+    private void OnLinkAuthenticator(object? sender, EventArgs e)
+    {
+        if (_closed || _saving || _vault?.IsUnlocked != true || BindingContext is not PasswordVaultEntry draft) return;
+        TotpDialog.Pick(account =>
+        {
+            if (_closed || !_vault.IsUnlocked || BindingContext != draft) return;
+            draft.AuthenticatorEntryId = account.Id;
+            RefreshAuthenticatorLink(draft, $"{account.Issuer} · {account.AccountName}");
+        });
+    }
+
+    private void OnUnlinkAuthenticator(object? sender, EventArgs e)
+    {
+        if (_closed || _saving || _vault?.IsUnlocked != true || BindingContext is not PasswordVaultEntry draft) return;
+        draft.AuthenticatorEntryId = null;
+        RefreshAuthenticatorLink(draft, "Verknüpfung wird beim Speichern entfernt.");
     }
 
     private async void OnGeneratePasswordClicked(object? sender, EventArgs e)
@@ -286,6 +314,7 @@ public partial class VaultEntryEditorPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
+        if (TotpDialog.Cancel()) return true;
         if (!_resultSource.Task.IsCompleted)
         {
             _resultSource.TrySetResult(null);
@@ -313,6 +342,7 @@ public partial class VaultEntryEditorPage : ContentPage
         if (_closed) return;
         _closed = true;
         if (_vault is not null) _vault.Locked -= OnVaultLocked;
+        TotpDialog.Cancel();
         _resultSource.TrySetResult(null);
         BindingContext = null;
         CodeEditor.Clear();

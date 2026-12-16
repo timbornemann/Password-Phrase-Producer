@@ -16,6 +16,7 @@ using Password_Phrase_Producer.Services.Vault;
 using Password_Phrase_Producer.ViewModels;
 using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Views.Dialogs;
+using Password_Phrase_Producer.Views.Controls;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Views.Security;
 
@@ -97,6 +98,7 @@ public partial class VaultPage : ContentPage
 
     protected override void OnDisappearing()
     {
+        TotpDialog.Cancel();
         base.OnDisappearing();
 
         if (_modalDepth > 0)
@@ -320,6 +322,12 @@ public partial class VaultPage : ContentPage
         }
         if (editRequested && appearance == _appearance && _viewModel.HasActiveSession)
             await ShowEditorAsync(entry.Clone(), "Eintrag bearbeiten");
+    }
+
+    private void OnReleaseTotp(object? sender, EventArgs e)
+    {
+        if (!_viewModel.HasActiveSession || _modalDepth > 0) return;
+        if (sender is LinkedTotpRow row) TotpDialog.Release(row);
     }
 
     private async void OnEditEntryTapped(object? sender, TappedEventArgs e)
@@ -858,6 +866,7 @@ public partial class VaultPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
+        if (TotpDialog.Cancel()) return true;
         Dispatcher.Dispatch(async () =>
         {
             if (Shell.Current is not null)

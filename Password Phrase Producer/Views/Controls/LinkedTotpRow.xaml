@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentView
+    x:Class="Password_Phrase_Producer.Views.Controls.LinkedTotpRow"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    IsVisible="False">
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+        <Label x:Name="Caption" Text="2FA" FontSize="12" FontAttributes="Bold"
+               TextColor="{StaticResource TextTertiary}" VerticalOptions="Center" />
+
+        <Button Grid.Column="1" x:Name="ReleaseButton" AutomationId="LinkedTotpRelease"
+                Text="Freigeben und kopieren" Clicked="OnReleaseClicked"
+                Style="{StaticResource SecondaryButtonStyle}" FontSize="13"
+                HeightRequest="40" Padding="6,4" />
+
+        <Grid Grid.Column="1" x:Name="ActiveCode" IsVisible="False"
+              ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+            <Button x:Name="CodeButton" AutomationId="LinkedTotpCode"
+                    Clicked="OnCopyClicked" HeightRequest="40" Padding="4,0"
+                    BackgroundColor="{StaticResource BackgroundInput}" CornerRadius="4"
+                    FontSize="16" FontAttributes="Bold" TextColor="{StaticResource TextPrimary}"
+                    SemanticProperties.Description="Aktuellen 2FA-Code kopieren"
+                    ToolTipProperties.Text="Aktuellen Code kopieren" />
+            <VerticalStackLayout Grid.Column="1" Spacing="4" WidthRequest="52" VerticalOptions="Center">
+                <Label x:Name="Remaining" AutomationId="LinkedTotpRemaining" FontSize="12"
+                       TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <ProgressBar x:Name="TimeBar" HeightRequest="4" ProgressColor="{StaticResource BrandAccent}"
+                             BackgroundColor="{StaticResource BorderDefault}" />
+            </VerticalStackLayout>
+            <ImageButton Grid.Column="2" Source="lockmark.png" AutomationId="LinkedTotpLock"
+                         WidthRequest="40" HeightRequest="40" Padding="9" CornerRadius="4"
+                         BackgroundColor="{StaticResource BackgroundInput}" Clicked="OnLockClicked"
+                         SemanticProperties.Description="2FA-Code sperren"
+                         ToolTipProperties.Text="2FA-Code sperren" />
+        </Grid>
+    </Grid>
+</ContentView>
