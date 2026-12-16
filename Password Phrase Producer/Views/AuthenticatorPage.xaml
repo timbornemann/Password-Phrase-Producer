@@ -246,7 +246,7 @@
                                             CommandParameter="{Binding .}" />
                                     </HorizontalStackLayout>
 
-                                    <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,44" ColumnSpacing="8">
+                                    <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                         <Grid.GestureRecognizers>
                                             <TapGestureRecognizer
                                                 Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.CopyCodeCommand}"
@@ -258,18 +258,21 @@
                                             FontAttributes="Bold"
                                             TextColor="White"
                                             FontFamily="OpenSansSemibold" />
-                                        <VerticalStackLayout Grid.Column="1" VerticalOptions="Center" Spacing="6">
+                                        <Grid Grid.Column="1" VerticalOptions="Center" MinimumWidthRequest="52"
+                                              RowDefinitions="Auto,4" RowSpacing="4">
                                             <Label
-                                                Text="{Binding RemainingSeconds}"
-                                                HorizontalOptions="Center"
-                                                TextColor="{StaticResource TextDisabled}"
-                                                FontSize="12" />
+                                                Text="{Binding RemainingText}"
+                                                HorizontalTextAlignment="Center"
+                                                TextColor="{StaticResource TextSecondary}"
+                                                FontAttributes="Bold"
+                                                FontSize="13" />
                                             <ProgressBar
+                                                Grid.Row="1"
                                                 Progress="{Binding Progress}"
                                                 ProgressColor="{StaticResource BrandPrimary}"
-                                                ScaleY="4"
+                                                HeightRequest="4"
                                                 BackgroundColor="{StaticResource BorderDefault}" />
-                                        </VerticalStackLayout>
+                                        </Grid>
                                     </Grid>
                                 </Grid>
                             </Border>

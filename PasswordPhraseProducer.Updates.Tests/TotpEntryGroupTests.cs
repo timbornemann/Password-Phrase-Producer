@@ -61,6 +61,33 @@ public class TotpEntryGroupTests
         Assert.Equal(new byte[] { 1, 2, 3 }, home.Entry.Secret);
     }
 
+    [Theory]
+    [InlineData(30)]
+    [InlineData(60)]
+    [InlineData(3600)]
+    public void FilteredCountdownTracksEachSecondAndResetsAtRollover(int period)
+    {
+        var item = new TotpViewModelItem(new TotpEntry { Issuer = "Bank", Period = period });
+        var groups = TotpEntryGroup.Create([item]);
+        var visible = Assert.Single(Assert.Single(TotpEntryGroup.Filter(groups, "Bank", "")));
+        var changes = new List<string?>();
+        visible.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+
+        foreach (var seconds in new[] { 2, 1, period, period - 1 })
+        {
+            changes.Clear();
+            item.RemainingSeconds = seconds;
+            Assert.Equal($"{seconds} s", visible.RemainingText);
+            Assert.Equal((double)seconds / period, visible.Progress);
+            Assert.Contains(nameof(visible.RemainingText), changes);
+            Assert.Contains(nameof(visible.Progress), changes);
+        }
+
+        item.ClearSensitiveData();
+        Assert.Empty(visible.RemainingText);
+        Assert.Equal(0d, visible.Progress);
+    }
+
     private static TotpViewModelItem Item(string category, string issuer, string account)
         => new(new TotpEntry
         {

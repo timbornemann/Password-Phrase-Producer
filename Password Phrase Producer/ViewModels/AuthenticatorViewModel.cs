@@ -225,13 +225,8 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         foreach (var item in _allGroups.SelectMany(group => group))
         {
             var result = _totpService.GenerateCode(item.Entry);
-            if (result != null)
-            {
-                item.Code = FormatCode(result.Code);
-                item.RemainingSeconds = result.RemainingSeconds;
-                item.Period = result.Period;
-                item.Progress = (double)result.RemainingSeconds / result.Period;
-            }
+            item.Code = result is null ? "--- ---" : FormatCode(result.Code);
+            item.RemainingSeconds = result?.RemainingSeconds ?? 0;
         }
     }
 

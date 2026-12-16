@@ -10,8 +10,6 @@ public class TotpViewModelItem : INotifyPropertyChanged
 {
     private string _code = "--- ---";
     private int _remainingSeconds;
-    private double _progress;
-    private int _period = 30;
     private bool _isCopyFeedbackActive;
     private int _copyFeedbackToken;
 
@@ -52,6 +50,7 @@ public class TotpViewModelItem : INotifyPropertyChanged
             Entry.Secret = null;
         }
         Code = "--- ---";
+        RemainingSeconds = 0;
         NextCopyFeedbackToken();
         IsCopyFeedbackActive = false;
     }
@@ -59,20 +58,18 @@ public class TotpViewModelItem : INotifyPropertyChanged
     public int RemainingSeconds
     {
         get => _remainingSeconds;
-        set { if (_remainingSeconds != value) { _remainingSeconds = value; OnPropertyChanged(); } }
+        set
+        {
+            if (_remainingSeconds == value) return;
+            _remainingSeconds = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(RemainingText));
+            OnPropertyChanged(nameof(Progress));
+        }
     }
 
-    public double Progress
-    {
-        get => _progress;
-        set { if (Math.Abs(_progress - value) > 0.001) { _progress = value; OnPropertyChanged(); } }
-    }
-
-    public int Period
-    {
-        get => _period;
-        set => _period = value;
-    }
+    public string RemainingText => RemainingSeconds > 0 ? $"{RemainingSeconds} s" : string.Empty;
+    public double Progress => Entry.Period > 0 ? (double)RemainingSeconds / Entry.Period : 0;
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
     {
