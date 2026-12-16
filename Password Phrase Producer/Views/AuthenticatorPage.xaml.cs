@@ -9,6 +9,7 @@ public partial class AuthenticatorPage : ContentPage
 {
     private readonly AuthenticatorViewModel _viewModel;
     private readonly TotpEncryptionService _encryptionService;
+    private int _appearance;
 
     public AuthenticatorPage(AuthenticatorViewModel viewModel, TotpEncryptionService encryptionService)
     {
@@ -58,94 +59,44 @@ public partial class AuthenticatorPage : ContentPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
-        
-        // Check if authenticator needs to be unlocked
-        if (!_encryptionService.IsUnlocked)
-        {
-            // Delay to ensure page is fully loaded and has MauiContext
-            await Task.Delay(100);
-            
-            // Check if we still have a valid navigation context
-            if (Navigation is null || Handler?.MauiContext is null)
-            {
-                // If navigation is not ready, try again after a short delay
-                Dispatcher.Dispatch(async () =>
-                {
-                    await Task.Delay(200);
-                    await ShowPinPageIfNeededAsync();
-                });
-            }
-            else
-            {
-                await ShowPinPageIfNeededAsync();
-            }
-        }
-        
-        // Only activate if unlocked
+        var appearance = ++_appearance;
         if (_encryptionService.IsUnlocked)
         {
             _viewModel.Activate();
-        }
-    }
-
-    private async Task ShowPinPageIfNeededAsync()
-    {
-        // Double-check that we're still on this page and not unlocked
-        if (_encryptionService.IsUnlocked || Navigation is null)
-        {
             return;
         }
 
-        try
+        // Shell can attach the page handler after OnAppearing. A return from a cancelled
+        // prompt can also be followed immediately by navigation to another vault.
+        foreach (var delay in new[] { 100, 200, 300 })
         {
-            // Use the MauiContext from this page, not MainPage
-            var mauiContext = Handler?.MauiContext;
-            if (mauiContext is null)
+            await Task.Delay(delay);
+            if (appearance != _appearance) return;
+            if (_encryptionService.IsUnlocked)
             {
-                // Fallback to MainPage if this page doesn't have context yet
-                mauiContext = Application.Current?.MainPage?.Handler?.MauiContext;
+                _viewModel.Activate();
+                return;
             }
 
-            if (mauiContext?.Services is not null)
+            var services = (Handler?.MauiContext ?? Window?.Handler?.MauiContext)?.Services;
+            if (services is null || Navigation.ModalStack.Count > 0) continue;
+
+            try
             {
-                var pinPage = mauiContext.Services.GetService<AuthenticatorPinPage>();
-                if (pinPage != null && Navigation is not null)
-                {
-                    await Navigation.PushModalAsync(pinPage);
-                }
+                var pinPage = services.GetRequiredService<AuthenticatorPinPage>();
+                await Navigation.PushModalAsync(pinPage);
+                return;
             }
-        }
-        catch (InvalidOperationException ex)
-        {
-            // MauiContext issue - log and try again after delay
-            System.Diagnostics.Debug.WriteLine($"[AuthenticatorPage] MauiContext error: {ex.Message}");
-            
-            await Task.Delay(300);
-            if (Navigation is not null && !_encryptionService.IsUnlocked)
+            catch (InvalidOperationException ex)
             {
-                try
-                {
-                    var mauiContext = Handler?.MauiContext ?? Application.Current?.MainPage?.Handler?.MauiContext;
-                    if (mauiContext?.Services is not null)
-                    {
-                        var pinPage = mauiContext.Services.GetService<AuthenticatorPinPage>();
-                        if (pinPage != null)
-                        {
-                            await Navigation.PushModalAsync(pinPage);
-                        }
-                    }
-                }
-                catch (Exception ex2)
-                {
-                    // Log but don't crash
-                    System.Diagnostics.Debug.WriteLine($"[AuthenticatorPage] Failed to show pin page: {ex2.Message}");
-                }
+                System.Diagnostics.Debug.WriteLine($"[AuthenticatorPage] Entsperrseite nicht verfügbar: {ex.Message}");
             }
         }
     }
 
     protected override void OnDisappearing()
     {
+        ++_appearance;
         base.OnDisappearing();
         _viewModel.Deactivate();
     }

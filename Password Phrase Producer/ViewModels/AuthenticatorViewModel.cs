@@ -160,16 +160,24 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         _totpService.EntriesChanged -= OnEntriesChanged;
         StopTimer();
         ReplaceGroups([]);
+
+        // Pushing the add/edit modal also hides the list, but stays inside the Authenticator.
         if (_openingEditor && _totpService.IsUnlocked) return;
 
         _encryptionService.Locked -= OnLocked;
+        if (_encryptionService.IsUnlocked) _encryptionService.Lock();
         ResetFilters();
     }
 
     private void OnLocked(object? sender, EventArgs e)
     {
-        if (MainThread.IsMainThread) Deactivate();
-        else _dispatcher.Dispatch(Deactivate);
+        void ClearIfStillLocked()
+        {
+            if (!_encryptionService.IsUnlocked) Deactivate();
+        }
+
+        if (MainThread.IsMainThread) ClearIfStillLocked();
+        else _dispatcher.Dispatch(ClearIfStillLocked);
     }
 
     private void ReplaceGroups(IReadOnlyList<TotpEntryGroup> groups)

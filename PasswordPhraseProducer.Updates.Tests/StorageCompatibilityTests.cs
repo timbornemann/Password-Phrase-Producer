@@ -165,6 +165,54 @@ public sealed class StorageCompatibilityTests
     }
 
     [Fact]
+    public async Task AuthenticatorLockCancelsQueuedUnlocksWithoutChangingAttemptCounters()
+    {
+        SecureStorage.Default.Clear();
+        var previousDirectory = FileSystem.AppDataDirectory;
+        var directory = Directory.CreateTempSubdirectory("ppp-totp-lock-");
+        try
+        {
+            FileSystem.AppDataDirectory = directory.FullName;
+            const string password = "a sufficiently long authenticator password";
+            var biometrics = new CorruptibleBiometrics();
+            var appLock = new AppLockService(biometrics);
+            await appLock.SetupAsync("a sufficiently long app password", false);
+            var gate = new UnlockAttemptGate(new SecureUnlockAttemptStore());
+            var service = new TotpEncryptionService(new SecureFileService(appLock), biometrics, gate);
+            await service.SetupPasswordAsync(password);
+            await service.SetBiometricUnlockAsync(true);
+            service.Lock();
+            Assert.False(await service.UnlockWithPasswordAsync("wrong password"));
+            var before = await gate.GetStatusAsync(ProtectedAccess.Authenticator);
+            Assert.Equal(3, before.PasswordAttemptsRemaining);
+
+            // Hold the real gate until the page has closed with both unlock methods queued.
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var blocker = gate.RunBiometricAsync(ProtectedAccess.Authenticator, () => release.Task);
+            var queuedPassword = service.UnlockWithPasswordAsync(password);
+            var queuedBiometrics = service.UnlockWithBiometricsAsync();
+            service.Lock();
+            release.SetResult(false);
+
+            Assert.False(await blocker);
+            Assert.False(await queuedPassword);
+            Assert.False(await queuedBiometrics);
+            Assert.False(service.IsUnlocked);
+            Assert.Equal(before, await gate.GetStatusAsync(ProtectedAccess.Authenticator));
+
+            Assert.True(await service.UnlockWithBiometricsAsync());
+            service.Lock();
+            Assert.True(await service.UnlockWithPasswordAsync(password));
+        }
+        finally
+        {
+            FileSystem.AppDataDirectory = previousDirectory;
+            SecureStorage.Default.Clear();
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task LockInvalidatesBiometricUnlockAlreadyInProgress()
     {
         SecureStorage.Default.Clear();

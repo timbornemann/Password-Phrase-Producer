@@ -1185,26 +1185,30 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
                 return;
             }
 
-              // If setting a new password (not changing existing one), we don't need to unlock old one
-            if (await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false))
+            try
             {
-                if (!await _totpEncryptionService.UnlockWithPasswordAsync(CurrentAuthenticatorPassword))
+                if (await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false))
                 {
-                    ChangeAuthenticatorPasswordError = "Das aktuelle Passwort ist falsch.";
-                    return;
+                    if (!await _totpEncryptionService.UnlockWithPasswordAsync(CurrentAuthenticatorPassword))
+                    {
+                        ChangeAuthenticatorPasswordError = "Das aktuelle Passwort ist falsch.";
+                        return;
+                    }
+
+                    await _totpEncryptionService.ChangePasswordAsync(CurrentAuthenticatorPassword, NewAuthenticatorPassword).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _totpEncryptionService.SetupPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false);
                 }
 
-                await _totpEncryptionService.ChangePasswordAsync(CurrentAuthenticatorPassword, NewAuthenticatorPassword).ConfigureAwait(false);
+                if (!await _totpEncryptionService.UnlockWithPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false))
+                    throw new InvalidOperationException("Neue Einrichtung konnte nicht verifiziert werden.");
             }
-            else
+            finally
             {
-                await _totpEncryptionService.SetupPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false);
-            }
-
-            // Verify the setup worked
-            if (!await _totpEncryptionService.UnlockWithPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException("Neue Einrichtung konnte nicht verifiziert werden.");
+                // Verification must not leave the Authenticator unlocked outside its own page.
+                if (_totpEncryptionService.IsUnlocked) _totpEncryptionService.Lock();
             }
 
             var biometricConfigured = await _totpEncryptionService.HasBiometricKeyAsync().ConfigureAwait(false);

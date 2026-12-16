@@ -138,14 +138,30 @@ public class TotpEncryptionService
     /// <summary>
     /// Unlock with password
     /// </summary>
-    public Task<bool> UnlockWithPasswordAsync(string password) =>
-        _attemptGate.RunPasswordAsync(ProtectedAccess.Authenticator, () => UnlockWithPasswordCoreAsync(password));
+    public async Task<bool> UnlockWithPasswordAsync(string password)
+    {
+        var generation = LockGeneration;
+        try
+        {
+            var accepted = await _attemptGate.RunPasswordAsync(ProtectedAccess.Authenticator, async () =>
+            {
+                // A cancelled check must return the gate's reserved attempt. False counts as a bad password.
+                if (generation != LockGeneration) throw new OperationCanceledException();
+                var valid = await UnlockWithPasswordCoreAsync(password, generation).ConfigureAwait(false);
+                if (generation != LockGeneration) throw new OperationCanceledException();
+                return valid;
+            }).ConfigureAwait(false);
+            return accepted && generation == LockGeneration;
+        }
+        catch (OperationCanceledException) when (generation != LockGeneration)
+        {
+            return false;
+        }
+    }
 
-    private async Task<bool> UnlockWithPasswordCoreAsync(string password)
+    private async Task<bool> UnlockWithPasswordCoreAsync(string password, long generation)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             if (!await HasPasswordAsync().ConfigureAwait(false))
@@ -233,15 +249,18 @@ public class TotpEncryptionService
         }
     }
 
-    public Task<bool> UnlockWithBiometricsAsync(CancellationToken cancellationToken = default) =>
-        _attemptGate.RunBiometricAsync(ProtectedAccess.Authenticator,
-            () => UnlockWithBiometricsCoreAsync(cancellationToken));
-
-    private async Task<bool> UnlockWithBiometricsCoreAsync(CancellationToken cancellationToken)
+    public async Task<bool> UnlockWithBiometricsAsync(CancellationToken cancellationToken = default)
     {
+        var generation = LockGeneration;
+        var accepted = await _attemptGate.RunBiometricAsync(ProtectedAccess.Authenticator,
+            () => UnlockWithBiometricsCoreAsync(generation, cancellationToken)).ConfigureAwait(false);
+        return accepted && generation == LockGeneration;
+    }
+
+    private async Task<bool> UnlockWithBiometricsCoreAsync(long generation, CancellationToken cancellationToken)
+    {
+        if (generation != LockGeneration || cancellationToken.IsCancellationRequested) return false;
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         try
         {
             if (!await HasPasswordAsync().ConfigureAwait(false)) return false;
@@ -249,7 +268,8 @@ public class TotpEncryptionService
             if (!TotpBiometricKeyRecord.TryParse(stored, out var record) || record is null) return false;
 
             var keyFile = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken).ConfigureAwait(false);
-            if (!record.MatchesKeyFile(keyFile)) return false;
+            if (!record.MatchesKeyFile(keyFile) || generation != LockGeneration || cancellationToken.IsCancellationRequested)
+                return false;
 
             byte[]? key = null;
             try
@@ -261,7 +281,7 @@ public class TotpEncryptionService
 
                 lock (_keyStateLock)
                 {
-                    if (_lockGeneration != generation) return false;
+                    if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
                     if (_unlockedKey is not null) CryptographicOperations.ZeroMemory(_unlockedKey);
                     _unlockedKey = key;
                     key = null;
@@ -271,6 +291,7 @@ public class TotpEncryptionService
             }
             catch (BiometricAuthenticationException)
             {
+                if (generation != LockGeneration || cancellationToken.IsCancellationRequested) return false;
                 throw;
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or CryptographicException or

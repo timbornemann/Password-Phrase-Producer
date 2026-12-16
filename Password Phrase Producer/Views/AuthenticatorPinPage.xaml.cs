@@ -14,6 +14,7 @@ public partial class AuthenticatorPinPage : ContentPage
     private bool _isSetupMode;
     private bool _isBusy;
     private bool _isPageActive;
+    private bool _closing;
     private bool _hasAttemptedAutoBiometric;
 
     public AuthenticatorPinPage(TotpEncryptionService encryptionService, IBiometricAuthenticationService biometricService,
@@ -44,10 +45,12 @@ public partial class AuthenticatorPinPage : ContentPage
             _isSetupMode = !await _encryptionService.HasPasswordAsync();
             var canUseBiometrics = await _biometricService.IsAvailableAsync();
             var hasBiometricKey = !_isSetupMode && await _encryptionService.HasBiometricKeyAsync();
+            if (!_isPageActive) return;
             BiometricSetupRow.IsVisible = canUseBiometrics && !hasBiometricKey;
             BiometricUnlockButton.IsVisible = canUseBiometrics && hasBiometricKey;
             UpdateUiState();
             await RefreshLockoutAsync();
+            if (!_isPageActive) return;
             _lockoutTimer?.Stop();
             _lockoutTimer = Dispatcher.CreateTimer();
             _lockoutTimer.Interval = TimeSpan.FromSeconds(1);
@@ -143,21 +146,32 @@ public partial class AuthenticatorPinPage : ContentPage
     }
 
     private async void OnBackTapped(object? sender, TappedEventArgs e)
+        => await CancelUnlockAsync();
+
+    private async Task CancelUnlockAsync()
     {
-        if (_isBusy) return;
-        // Modal schließen
+        if (_isBusy || _isSetupMode || _closing || !_isPageActive) return;
+        _closing = true;
         await Navigation.PopModalAsync();
-        
-        // Zur Startseite navigieren
+
         if (Shell.Current is not null)
         {
             await Shell.Current.GoToAsync("//home");
         }
     }
 
+    private async Task FinishUnlockAsync()
+    {
+        if (!_isPageActive || _closing || !_encryptionService.IsUnlocked ||
+            Navigation.ModalStack.LastOrDefault() != this) return;
+
+        _closing = true;
+        await Navigation.PopModalAsync();
+    }
+
     private async void OnUnlockClicked(object sender, EventArgs e)
     {
-        if (_isBusy) return;
+        if (!_isPageActive || _closing || _isBusy) return;
         var password = PinEntry.Text;
         
         if (string.IsNullOrWhiteSpace(password))
@@ -196,7 +210,7 @@ public partial class AuthenticatorPinPage : ContentPage
                 
                 await _encryptionService.SetupPasswordAsync(password);
                 await EnableBiometricsIfRequestedAsync();
-                await Navigation.PopModalAsync();
+                await FinishUnlockAsync();
             }
             catch (Exception ex)
             {
@@ -224,7 +238,7 @@ public partial class AuthenticatorPinPage : ContentPage
                 if (success)
                 {
                     await EnableBiometricsIfRequestedAsync();
-                    await Navigation.PopModalAsync();
+                    await FinishUnlockAsync();
                 }
                 else
                 {
@@ -269,14 +283,14 @@ public partial class AuthenticatorPinPage : ContentPage
 
     private async Task UnlockWithBiometricsAsync()
     {
-        if (_isBusy || !BiometricUnlockButton.IsEnabled) return;
+        if (!_isPageActive || _closing || _isBusy || !BiometricUnlockButton.IsEnabled) return;
         try
         {
             _isBusy = true;
             UnlockButton.IsEnabled = false;
             BiometricUnlockButton.IsEnabled = false;
             if (await _encryptionService.UnlockWithBiometricsAsync())
-                await Navigation.PopModalAsync();
+                await FinishUnlockAsync();
             else
                 ShowError("Biometrische Entsperrung fehlgeschlagen. Verwende dein Passwort.");
         }
@@ -335,14 +349,16 @@ public partial class AuthenticatorPinPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
-        // Don't allow back button in setup mode
-        return _isSetupMode;
+        if (!_isBusy && !_isSetupMode)
+            Dispatcher.Dispatch(async () => await CancelUnlockAsync());
+        return true;
     }
 
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
         _isPageActive = false;
+        if (_isBusy && !_closing) _encryptionService.Lock();
         _lockoutTimer?.Stop();
         PinEntry.Text = string.Empty;
         ConfirmPinEntry.Text = string.Empty;
