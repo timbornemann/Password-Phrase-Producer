@@ -1,9 +1,8 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using Microsoft.Maui.ApplicationModel;
 using Password_Phrase_Producer.Models;
-using Password_Phrase_Producer.Services;
 
 namespace Password_Phrase_Producer.ViewModels;
 
@@ -25,8 +24,8 @@ public class TotpViewModelItem : INotifyPropertyChanged
         Entry = entry;
     }
 
-    public string Issuer => Entry.Issuer;
-    public string AccountName => Entry.AccountName;
+    public string Issuer => Entry.Issuer ?? string.Empty;
+    public string AccountName => Entry.AccountName ?? string.Empty;
 
     public string Code
     {

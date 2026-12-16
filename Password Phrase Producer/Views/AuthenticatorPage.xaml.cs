@@ -1,5 +1,7 @@
+using CommunityToolkit.Maui.Views;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.ViewModels;
+using Password_Phrase_Producer.Views.Dialogs;
 
 namespace Password_Phrase_Producer.Views;
 
@@ -30,6 +32,27 @@ public partial class AuthenticatorPage : ContentPage
         {
             await Shell.Current.GoToAsync("//home");
         }
+    }
+
+    private async void OnCategoryFilterClicked(object? sender, EventArgs e)
+    {
+        if (!_encryptionService.IsUnlocked) return;
+        SearchEntry.Unfocus();
+        var generation = _encryptionService.LockGeneration;
+
+        var options = new List<ActionSheetPopupOption>
+        {
+            new(string.Empty, "Alle Kategorien", IsSelected: _viewModel.SelectedCategory.Length == 0)
+        };
+        options.AddRange(_viewModel.AvailableCategories.Select(category =>
+            new ActionSheetPopupOption(category, category, IsSelected:
+                category.Equals(_viewModel.SelectedCategory, StringComparison.CurrentCultureIgnoreCase))));
+
+        var popup = new ActionSheetPopup("Kategorie wählen", options, cancelText: "Abbrechen");
+        if (await this.ShowPopupAsync(popup) is string selection && _encryptionService.IsUnlocked &&
+            generation == _encryptionService.LockGeneration &&
+            (selection.Length == 0 || _viewModel.AvailableCategories.Contains(selection, StringComparer.CurrentCultureIgnoreCase)))
+            _viewModel.SelectedCategory = selection;
     }
 
     protected override async void OnAppearing()

@@ -70,10 +70,19 @@ public sealed class ActionSheetPopup : Popup
             });
         }
 
+        var optionStack = new VerticalStackLayout { Spacing = 12 };
         foreach (var option in optionList)
         {
-            contentStack.Children.Add(CreateOptionView(option));
+            optionStack.Children.Add(CreateOptionView(option));
         }
+
+        // Keep the title and cancel action reachable even with many categories.
+        var windowHeight = Application.Current?.Windows.FirstOrDefault()?.Height ?? 0;
+        contentStack.Children.Add(new ScrollView
+        {
+            MaximumHeightRequest = windowHeight > 0 ? windowHeight * 0.55 : 360,
+            Content = optionStack
+        });
 
         var card = new Border
         {

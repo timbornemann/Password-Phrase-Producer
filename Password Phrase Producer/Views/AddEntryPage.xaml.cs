@@ -24,12 +24,16 @@ public partial class AddEntryPage : ContentPage
     private const string DefaultHint = "Halte den QR-Code in den Rahmen – er wird automatisch erkannt. Auch Google-Authenticator-Exporte werden unterstützt.";
 
     private readonly TotpService _totpService;
+    private readonly TotpEncryptionService _encryptionService;
     private readonly OtpScanCollector _collector = new();
     private readonly TaskCompletionSource _camerasLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private IReadOnlyList<string> _categories = [];
+    private Guid? _editingId;
     private bool _initialized;
     private bool _cameraRunning;
     private bool _busy;
+    private bool _saving;
     private bool _closing;
     private bool _discardWhenIdle;
     private int _cameraIndex = -1;
@@ -37,25 +41,49 @@ public partial class AddEntryPage : ContentPage
     private DateTime _lastFeedbackAt;
     private CancellationTokenSource? _statusResetCts;
 
-    public AddEntryPage(TotpService totpService)
+    public AddEntryPage(TotpService totpService, TotpEncryptionService encryptionService)
     {
         InitializeComponent();
         _totpService = totpService;
+        _encryptionService = encryptionService;
+    }
 
-        cameraView.BarCodeDecoder = new CameraQrDecoder();
-        cameraView.BarCodeDetectionFrameRate = 3;
-        cameraView.BarCodeDetectionMaxThreads = 2;
-        cameraView.BarCodeDetectionEnabled = false;
+    public void ConfigureCategories(IReadOnlyList<string> categories)
+        => _categories = categories;
+
+    public void ConfigureEdit(Guid entryId, string issuer, string accountName, string category)
+    {
+        _editingId = entryId;
+        HeaderLabel.Text = "2FA-Eintrag bearbeiten";
+        InputTabs.IsVisible = false;
+        EntryBody.Children.Remove(ScanView);
+        ManualFields.Children.Remove(SecretSection);
+        EditHint.IsVisible = true;
+        EntryIssuer.Text = issuer;
+        EntryAccount.Text = accountName;
+        EntryCategory.Text = category;
     }
 
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _encryptionService.Locked += OnLocked;
+        if (!_encryptionService.IsUnlocked)
+        {
+            OnLocked(this, EventArgs.Empty);
+            return;
+        }
+
+        if (_editingId.HasValue) return;
         _discardWhenIdle = false;
 
         if (!_initialized)
         {
             _initialized = true;
+            cameraView.BarCodeDecoder = new CameraQrDecoder();
+            cameraView.BarCodeDetectionFrameRate = 3;
+            cameraView.BarCodeDetectionMaxThreads = 2;
+            cameraView.BarCodeDetectionEnabled = false;
 
             // On phones and tablets scanning is the common case, so start right away.
             if (DeviceInfo.Idiom == DeviceIdiom.Phone || DeviceInfo.Idiom == DeviceIdiom.Tablet)
@@ -75,16 +103,64 @@ public partial class AddEntryPage : ContentPage
     protected override async void OnDisappearing()
     {
         base.OnDisappearing();
-        EntrySecret.Text = string.Empty;
+        _encryptionService.Locked -= OnLocked;
+        ClearForm();
         _lastFeedbackDigest = null;
         if (_busy) _discardWhenIdle = true;
         else _collector.Discard();
         await StopScanningAsync();
     }
 
+    private void OnLocked(object? sender, EventArgs e)
+        => MainThread.BeginInvokeOnMainThread(() =>
+        {
+            Content.IsEnabled = false;
+            ClearForm();
+            // App.OnSleep can replace the whole navigation stack during the lock event.
+            Dispatcher.Dispatch(async () => await CloseAsync());
+        });
+
+    private void ClearForm()
+    {
+        _categories = [];
+        BindableLayout.SetItemsSource(CategorySuggestions, null);
+        EntryCategory.Text = string.Empty;
+        EntryIssuer.Text = string.Empty;
+        EntryAccount.Text = string.Empty;
+        EntrySecret.Text = string.Empty;
+    }
+
+    protected override bool OnBackButtonPressed()
+        => _saving || _closing || base.OnBackButtonPressed();
+
     private async void OnCloseClicked(object sender, EventArgs e)
     {
-        await CloseAsync();
+        if (!_saving) await CloseAsync();
+    }
+
+    private void OnCategoryInputChanged(object sender, EventArgs e)
+    {
+        if (!EntryCategory.IsFocused)
+        {
+            SuggestionStrip.IsVisible = false;
+            return;
+        }
+
+        var query = EntryCategory.Text?.Trim() ?? string.Empty;
+        var matches = _categories.Where(category =>
+                category.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
+                !string.Equals(category, query, StringComparison.CurrentCultureIgnoreCase))
+            .Take(8)
+            .ToArray();
+        BindableLayout.SetItemsSource(CategorySuggestions, matches);
+        SuggestionStrip.IsVisible = matches.Length > 0;
+    }
+
+    private void OnCategorySuggestionTapped(object sender, TappedEventArgs e)
+    {
+        if (e.Parameter is not string category) return;
+        EntryCategory.Text = category;
+        EntryCategory.Unfocus();
     }
 
     private async void OnTabClicked(object sender, EventArgs e)
@@ -94,6 +170,7 @@ public partial class AddEntryPage : ContentPage
 
     private async Task ShowTabAsync(bool scan)
     {
+        if (_editingId.HasValue || _closing) return;
         ManualView.IsVisible = !scan;
         ScanView.IsVisible = scan;
 
@@ -114,6 +191,17 @@ public partial class AddEntryPage : ContentPage
 
     private async void OnSaveClicked(object sender, EventArgs e)
     {
+        if (_saving || _busy || _closing || !_totpService.IsUnlocked) return;
+
+        var issuer = EntryIssuer.Text?.Trim() ?? string.Empty;
+        var account = EntryAccount.Text?.Trim() ?? string.Empty;
+        var category = EntryCategory.Text?.Trim() ?? string.Empty;
+        if (_editingId is Guid entryId)
+        {
+            await SaveAsync(() => _totpService.UpdateEntryMetadataAsync(entryId, issuer, account, category));
+            return;
+        }
+
         var secretInput = EntrySecret.Text?.Trim() ?? string.Empty;
 
         // Allow pasting a complete otpauth:// or Google export link into the secret field.
@@ -128,8 +216,6 @@ public partial class AddEntryPage : ContentPage
             return;
         }
 
-        var issuer = EntryIssuer.Text?.Trim();
-        var account = EntryAccount.Text?.Trim();
         var secretStr = NormalizeBase32Secret(secretInput);
 
         if (string.IsNullOrEmpty(secretStr))
@@ -144,13 +230,13 @@ public partial class AddEntryPage : ContentPage
             secretBytes = OtpNet.Base32Encoding.ToBytes(secretStr);
             var entry = new TotpEntry
             {
-                Issuer = issuer ?? "",
+                Issuer = issuer,
                 AccountName = string.IsNullOrEmpty(account) ? "Unbenannt" : account,
+                Category = category,
                 Secret = secretBytes
             };
 
-            await _totpService.AddOrUpdateEntryAsync(entry);
-            await CloseAsync();
+            await SaveAsync(() => _totpService.AddOrUpdateEntryAsync(entry));
         }
         catch (System.FormatException)
         {
@@ -164,6 +250,29 @@ public partial class AddEntryPage : ContentPage
         {
             if (secretBytes is not null)
                 CryptographicOperations.ZeroMemory(secretBytes);
+        }
+    }
+
+    private async Task SaveAsync(Func<Task> save)
+    {
+        _saving = true;
+        Content.IsEnabled = false;
+        try
+        {
+            await save();
+            await CloseAsync();
+            if (_editingId.HasValue && _totpService.IsUnlocked)
+                await ToastService.ShowAsync("Änderungen gespeichert");
+        }
+        catch (Exception)
+        {
+            if (!_closing && _totpService.IsUnlocked)
+                await DisplayAlert("Fehler", "Der 2FA-Eintrag konnte nicht gespeichert werden.", "OK");
+        }
+        finally
+        {
+            _saving = false;
+            if (!_closing && _totpService.IsUnlocked) Content.IsEnabled = true;
         }
     }
 
@@ -752,6 +861,7 @@ public partial class AddEntryPage : ContentPage
 
     private async Task<bool> ImportAsync(IReadOnlyList<OtpAccount> accounts)
     {
+        if (_editingId.HasValue || _closing || !_totpService.IsUnlocked) return false;
         cameraView.BarCodeDetectionEnabled = false;
         PerformHaptic();
         _ = FlashViewfinderAsync(SuccessColor);
@@ -760,7 +870,7 @@ public partial class AddEntryPage : ContentPage
         TotpImportResult result;
         try
         {
-            result = await _totpService.ImportAccountsAsync(accounts);
+            result = await _totpService.ImportAccountsAsync(accounts, category: EntryCategory.Text?.Trim());
         }
         catch (Exception ex)
         {
@@ -934,6 +1044,7 @@ public partial class AddEntryPage : ContentPage
         _closing = true;
         _statusResetCts?.Cancel();
         await StopScanningAsync();
-        await Navigation.PopModalAsync();
+        if (Navigation.ModalStack.LastOrDefault() == this)
+            await Navigation.PopModalAsync();
     }
 }

@@ -29,6 +29,16 @@ public class TotpEntrySetComparerTests
     }
 
     [Fact]
+    public void CategoryChangeAloneRequiresWrite()
+    {
+        var original = Entry();
+        var changed = Clone(original);
+        changed.Category = "Büro";
+
+        Assert.False(TotpEntrySetComparer.AreEquivalent([original], [changed]));
+    }
+
+    [Fact]
     public void DuplicateIdsRequireWrite()
     {
         var first = Entry();
@@ -42,6 +52,7 @@ public class TotpEntrySetComparerTests
         Id = Guid.NewGuid(),
         Issuer = "Example",
         AccountName = "user",
+        Category = "Privat",
         Secret = [1, 2, 3, 4],
         ModifiedAt = DateTimeOffset.UtcNow
     };
@@ -51,6 +62,7 @@ public class TotpEntrySetComparerTests
         Id = entry.Id,
         Issuer = entry.Issuer,
         AccountName = entry.AccountName,
+        Category = entry.Category,
         Secret = entry.Secret?.ToArray(),
         Algorithm = entry.Algorithm,
         Digits = entry.Digits,

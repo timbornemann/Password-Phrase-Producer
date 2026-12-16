@@ -1,11 +1,9 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows.Input;
 using Microsoft.Maui.ApplicationModel;
 using CommunityToolkit.Maui.Views;
-using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Views;
@@ -24,6 +22,11 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
     private bool _isBusy;
     private bool _isActive;
     private bool _hasSyncError;
+    private bool _openingEditor;
+    private string _searchQuery = string.Empty;
+    private string _selectedCategory = string.Empty;
+    private IReadOnlyList<TotpEntryGroup> _allGroups = [];
+    private IReadOnlyList<TotpEntryGroup> _entryGroups = [];
     private int _pendingLoads;
     private long _loadGeneration;
     private long _activationGeneration;
@@ -31,9 +34,36 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public ObservableCollection<TotpViewModelItem> Entries { get; } = new();
+    public IReadOnlyList<TotpEntryGroup> EntryGroups
+    {
+        get => _entryGroups;
+        private set => SetProperty(ref _entryGroups, value);
+    }
+
+    public IReadOnlyList<string> AvailableCategories { get; private set; } = [];
+    public bool HasEntries => _allGroups.Count > 0;
+
+    public string SearchQuery
+    {
+        get => _searchQuery;
+        set
+        {
+            if (SetProperty(ref _searchQuery, value ?? string.Empty)) ApplyFilters();
+        }
+    }
+
+    public string SelectedCategory
+    {
+        get => _selectedCategory;
+        set
+        {
+            if (SetProperty(ref _selectedCategory, value)) ApplyFilters();
+        }
+    }
 
     public ICommand AddEntryCommand { get; }
+    public ICommand EditEntryCommand { get; }
+    public ICommand ResetFiltersCommand { get; }
     public ICommand DeleteEntryCommand { get; }
     public ICommand CopyCodeCommand { get; }
     public ICommand RefreshCommand { get; }
@@ -56,11 +86,15 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         _encryptionService = encryptionService;
         _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.GetForCurrentThread()!;
 
-        AddEntryCommand = new Command(AddEntryAsync);
+        AddEntryCommand = new Command(() => OpenEntryPageAsync(null));
+        EditEntryCommand = new Command<TotpViewModelItem>(item =>
+        {
+            if (item is not null) OpenEntryPageAsync(item);
+        });
+        ResetFiltersCommand = new Command(ResetFilters);
         DeleteEntryCommand = new Command<TotpViewModelItem>(DeleteEntryAsync);
         CopyCodeCommand = new Command<TotpViewModelItem>(CopyCodeAsync);
         RefreshCommand = new Command(async () => await RefreshAsync());
-
     }
 
     public void Activate()
@@ -70,6 +104,8 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         var activation = Interlocked.Increment(ref _activationGeneration);
         HasSyncError = false;
         _totpService.EntriesChanged += OnEntriesChanged;
+        // The lock handler remains active while the editor covers the list.
+        _encryptionService.Locked -= OnLocked;
         _encryptionService.Locked += OnLocked;
         StartTimer();
         _ = ActivateAsync(activation);
@@ -122,9 +158,12 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         Interlocked.Increment(ref _syncRequestGeneration);
         HasSyncError = false;
         _totpService.EntriesChanged -= OnEntriesChanged;
-        _encryptionService.Locked -= OnLocked;
         StopTimer();
-        ClearEntries();
+        ReplaceGroups([]);
+        if (_openingEditor && _totpService.IsUnlocked) return;
+
+        _encryptionService.Locked -= OnLocked;
+        ResetFilters();
     }
 
     private void OnLocked(object? sender, EventArgs e)
@@ -133,10 +172,26 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         else _dispatcher.Dispatch(Deactivate);
     }
 
-    private void ClearEntries()
+    private void ReplaceGroups(IReadOnlyList<TotpEntryGroup> groups)
     {
-        foreach (var item in Entries) item.ClearSensitiveData();
-        Entries.Clear();
+        foreach (var item in _allGroups.SelectMany(group => group)) item.ClearSensitiveData();
+        _allGroups = groups;
+        AvailableCategories = groups.Select(group => group.Category).ToArray();
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasEntries)));
+        if (_isActive && SelectedCategory.Length > 0 &&
+            !AvailableCategories.Contains(SelectedCategory, StringComparer.CurrentCultureIgnoreCase))
+            SetProperty(ref _selectedCategory, string.Empty, nameof(SelectedCategory));
+        ApplyFilters();
+    }
+
+    private void ApplyFilters()
+        => EntryGroups = TotpEntryGroup.Filter(_allGroups, SearchQuery, SelectedCategory);
+
+    private void ResetFilters()
+    {
+        SetProperty(ref _searchQuery, string.Empty, nameof(SearchQuery));
+        SetProperty(ref _selectedCategory, string.Empty, nameof(SelectedCategory));
+        ApplyFilters();
     }
 
     private void StartTimer()
@@ -159,7 +214,7 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
     private void UpdateCodes()
     {
         if (!_isActive || !_totpService.IsUnlocked) return;
-        foreach (var item in Entries)
+        foreach (var item in _allGroups.SelectMany(group => group))
         {
             var result = _totpService.GenerateCode(item.Entry);
             if (result != null)
@@ -201,11 +256,7 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
                     foreach (var vm in viewModels) vm.ClearSensitiveData();
                     return;
                 }
-                ClearEntries();
-                foreach (var vm in viewModels)
-                {
-                    Entries.Add(vm);
-                }
+                ReplaceGroups(TotpEntryGroup.Create(viewModels));
                 UpdateCodes();
             });
         }
@@ -220,7 +271,7 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
                  }
              });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
              _dispatcher.Dispatch(async () => 
              {
@@ -244,28 +295,37 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         if (_isActive) await LoadEntriesAsync();
     }
 
-    private async void AddEntryAsync()
+    private async void OpenEntryPageAsync(TotpViewModelItem? item)
     {
-        // Use custom AddEntryPage modal
-        var page = Application.Current?.MainPage?.Handler?.MauiContext?.Services.GetService<AddEntryPage>();
-        if (page is null)
-        {
-            return;
-        }
+        if (_openingEditor || !_isActive || !_totpService.IsUnlocked) return;
 
         var currentPage = GetCurrentPage();
-        var navigation = currentPage?.Navigation;
-        if (navigation is null)
-        {
-            return;
-        }
+        if (currentPage is null) return;
 
-        await navigation.PushModalAsync(page);
+        _openingEditor = true;
+        try
+        {
+            var page = currentPage.Handler?.MauiContext?.Services.GetRequiredService<AddEntryPage>();
+            if (page is null) return;
+            page.ConfigureCategories(AvailableCategories);
+            if (item is not null)
+                page.ConfigureEdit(item.Entry.Id, item.Issuer, item.AccountName, item.Entry.Category);
+            await currentPage.Navigation.PushModalAsync(page);
+        }
+        catch (InvalidOperationException)
+        {
+            if (_isActive && _totpService.IsUnlocked)
+                await currentPage.DisplayAlert("Fehler", "Das Formular konnte nicht geöffnet werden.", "OK");
+        }
+        finally
+        {
+            _openingEditor = false;
+        }
     }
 
     private async void DeleteEntryAsync(TotpViewModelItem? item)
     {
-        if (item == null) return;
+        if (item == null || !_isActive || !_totpService.IsUnlocked) return;
 
         var page = GetCurrentPage();
         if (page is null)
@@ -280,10 +340,18 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
             "Abbrechen",
             confirmIsDestructive: true);
 
-        var result = await page.ShowPopupAsync(popup);
-        if (result is bool confirm && confirm)
+        var generation = _encryptionService.LockGeneration;
+        if (await page.ShowPopupAsync(popup) is not true || !_isActive || !_totpService.IsUnlocked ||
+            generation != _encryptionService.LockGeneration) return;
+
+        try
         {
             await _totpService.DeleteEntryAsync(item.Entry.Id);
+        }
+        catch (Exception)
+        {
+            if (_isActive && _totpService.IsUnlocked)
+                await page.DisplayAlert("Fehler", "Der 2FA-Eintrag konnte nicht gelöscht werden.", "OK");
         }
     }
 

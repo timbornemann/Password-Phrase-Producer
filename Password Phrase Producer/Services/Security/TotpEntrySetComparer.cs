@@ -23,6 +23,7 @@ internal static class TotpEntrySetComparer
                 entry.IsDeleted != other.IsDeleted ||
                 entry.Issuer != other.Issuer ||
                 entry.AccountName != other.AccountName ||
+                entry.Category != other.Category ||
                 entry.Algorithm != other.Algorithm ||
                 entry.Digits != other.Digits ||
                 entry.Period != other.Period ||

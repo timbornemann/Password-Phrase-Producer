@@ -71,7 +71,9 @@ Security highlights:
 The authenticator module supports:
 
 - **Time-based one-time passwords (TOTP)**
-- **Manual entry** (issuer, account, secret)
+- **Manual entry** (issuer, account, secret) and optional categories for manual entries and imports
+- **Editing** via the pencil button for issuer, account and category. The secret and code settings stay fixed.
+- **Grouped entries** with a category filter and search across category, issuer and account. Entries without a category appear under **Allgemein**.
 - **QR scanning** via the camera: codes are detected continuously and imported automatically
 - **Google Authenticator export** (`otpauth-migration://`), including exports split over several QR codes
 - **Import from a screenshot/photo** or by pasting an `otpauth://` link

@@ -8,6 +8,7 @@ public class TotpEntryDto
     public Guid Id { get; set; }
     public string Issuer { get; set; } = string.Empty;
     public string AccountName { get; set; } = string.Empty;
+    public string Category { get; set; } = string.Empty;
     public byte[] Secret { get; set; } = Array.Empty<byte>();
     public string Algorithm { get; set; } = "Sha1";
     public int Digits { get; set; } = 6;
@@ -22,6 +23,7 @@ public class TotpEntryDto
             Id = model.Id,
             Issuer = model.Issuer,
             AccountName = model.AccountName,
+            Category = model.Category,
             Secret = model.Secret ?? Array.Empty<byte>(),
             Algorithm = model.Algorithm.ToString(),
             Digits = model.Digits,
@@ -36,8 +38,9 @@ public class TotpEntryDto
         return new TotpEntry
         {
             Id = Id,
-            Issuer = Issuer,
-            AccountName = AccountName,
+            Issuer = Issuer ?? string.Empty,
+            AccountName = AccountName ?? string.Empty,
+            Category = Category ?? string.Empty,
             Secret = Secret is { Length: > 0 } ? Secret : null,
             Algorithm = Enum.TryParse<TotpAlgorithm>(Algorithm, out var alg) ? alg : TotpAlgorithm.Sha1,
             Digits = Digits,

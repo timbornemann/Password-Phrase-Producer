@@ -1,11 +1,24 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
              xmlns:viewmodels="clr-namespace:Password_Phrase_Producer.ViewModels"
              x:Class="Password_Phrase_Producer.Views.AuthenticatorPage"
+             x:Name="AuthenticatorRoot"
+             x:DataType="viewmodels:AuthenticatorViewModel"
              Title="Authenticator"
              Padding="0"
              Shell.NavBarIsVisible="False">
+
+    <ContentPage.Resources>
+        <Style x:Key="EntryActionStyle" TargetType="ImageButton">
+            <Setter Property="WidthRequest" Value="36" />
+            <Setter Property="HeightRequest" Value="36" />
+            <Setter Property="Padding" Value="10" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="BackgroundColor" Value="{StaticResource BorderDefault}" />
+        </Style>
+    </ContentPage.Resources>
 
     <ContentPage.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
@@ -20,7 +33,7 @@
         <Grid
             Grid.Row="0"
             Padding="16,16,16,10"
-            RowDefinitions="Auto,Auto"
+            RowDefinitions="Auto,Auto,Auto"
             RowSpacing="10">
 
             <!-- Top Bar: Menu, Title, Add, Back -->
@@ -102,8 +115,52 @@
                 </Border>
             </Grid>
 
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <controls:FramedEntry
+                    x:Name="SearchEntry"
+                    Text="{Binding SearchQuery, Mode=TwoWay}"
+                    Placeholder="Suche nach Kategorie, Aussteller oder Account"
+                    ReturnType="Search"
+                    SemanticProperties.Description="Authenticator durchsuchen"
+                    PlaceholderColor="{StaticResource TextMuted}"
+                    TextColor="White"
+                    FontSize="13"
+                    BackgroundColor="{StaticResource BackgroundInput}"
+                    HeightRequest="44"
+                    ClearButtonVisibility="WhileEditing"
+                    IsSpellCheckEnabled="False"
+                    IsTextPredictionEnabled="False" />
+                <Grid Grid.Column="1">
+                    <ImageButton
+                        Source="funnel.png"
+                        SemanticProperties.Description="Nach Kategorie filtern"
+                        ToolTipProperties.Text="Nach Kategorie filtern"
+                        WidthRequest="44"
+                        HeightRequest="44"
+                        Padding="13"
+                        BackgroundColor="{StaticResource BackgroundInput}"
+                        Clicked="OnCategoryFilterClicked" />
+                    <Border
+                        WidthRequest="7"
+                        HeightRequest="7"
+                        BackgroundColor="{StaticResource BrandSuccess}"
+                        StrokeThickness="0"
+                        StrokeShape="Ellipse"
+                        InputTransparent="True"
+                        HorizontalOptions="End"
+                        VerticalOptions="Start"
+                        Margin="0,5,5,0">
+                        <Border.Triggers>
+                            <DataTrigger TargetType="Border" Binding="{Binding SelectedCategory}" Value="">
+                                <Setter Property="IsVisible" Value="False" />
+                            </DataTrigger>
+                        </Border.Triggers>
+                    </Border>
+                </Grid>
+            </Grid>
+
             <Label
-                Grid.Row="1"
+                Grid.Row="2"
                 Text="Synchronisation fehlgeschlagen · Erneut versuchen"
                 IsVisible="{Binding HasSyncError}"
                 TextColor="{StaticResource TextSecondary}"
@@ -115,205 +172,187 @@
             </Label>
         </Grid>
 
-        <!-- List -->
-        <RefreshView
+        <ListView
             Grid.Row="1"
-            Command="{Binding RefreshCommand}"
+            Margin="16,0,16,0"
+            ItemsSource="{Binding EntryGroups}"
+            IsGroupingEnabled="True"
+            SelectionMode="None"
+            HasUnevenRows="True"
+            SeparatorVisibility="None"
+            VerticalScrollBarVisibility="Never"
+            CachingStrategy="RecycleElement"
+            IsPullToRefreshEnabled="True"
+            RefreshCommand="{Binding RefreshCommand}"
             IsRefreshing="{Binding IsBusy}"
-            RefreshColor="{StaticResource BrandPrimary}">
-            <ScrollView VerticalScrollBarVisibility="Never">
-                <VerticalStackLayout Spacing="12" BindableLayout.ItemsSource="{Binding Entries}">
-                    <BindableLayout.EmptyView>
-                        <VerticalStackLayout
-                            Padding="0,0,10,0"
-                            Spacing="10"
-                            HorizontalOptions="Center"
-                            VerticalOptions="Center">
-                            <Border
-                                WidthRequest="52"
-                                HeightRequest="52"
-                                BackgroundColor="{StaticResource BackgroundInput}"
-                                StrokeThickness="0">
-                                <Border.StrokeShape>
-                                    <RoundRectangle CornerRadius="6" />
-                                </Border.StrokeShape>
-                                <Label
-                                    Text="A"
-                                    FontSize="22"
-                                    FontAttributes="Bold"
-                                    TextColor="{StaticResource TextSecondary}"
-                                    HorizontalOptions="Center"
-                                    VerticalOptions="Center" />
-                            </Border>
-                            <Label
-                                Text="Keine Einträge"
-                                FontSize="14"
-                                FontAttributes="Bold"
-                                HorizontalTextAlignment="Center"
-                                TextColor="{StaticResource TextSecondary}" />
-                            <Label
-                                Text="Füge deinen ersten 2FA-Eintrag hinzu."
-                                FontSize="12"
-                                HorizontalTextAlignment="Center"
-                                TextColor="{StaticResource TextTertiary}" />
-                            <Button
-                                Text="Eintrag hinzufügen"
-                                Command="{Binding AddEntryCommand}"
-                                BackgroundColor="{StaticResource BackgroundInput}"
-                                TextColor="{StaticResource TextSecondary}"
-                                BorderColor="{StaticResource BrandPrimary}"
-                                BorderWidth="1"
-                                CornerRadius="4"
-                                HeightRequest="40"
-                                Padding="14,6"
-                                FontSize="12"
-                                Margin="0,6,0,0" />
-                        </VerticalStackLayout>
-                    </BindableLayout.EmptyView>
-                    <BindableLayout.ItemTemplate>
-                        <DataTemplate x:DataType="viewmodels:TotpViewModelItem">
-                            <Grid>
+            RefreshControlColor="{StaticResource BrandPrimary}">
+            <ListView.GroupHeaderTemplate>
+                <DataTemplate x:DataType="viewmodels:TotpEntryGroup">
+                    <ViewCell>
+                        <Label
+                            Text="{Binding Category}"
+                            FontSize="12"
+                            FontAttributes="Bold"
+                            TextColor="{StaticResource TextSecondary}"
+                            Margin="0,12,0,6" />
+                    </ViewCell>
+                </DataTemplate>
+            </ListView.GroupHeaderTemplate>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="viewmodels:TotpViewModelItem">
+                    <ViewCell>
+                        <Grid Padding="0,0,0,12">
                             <Border
                                 Padding="12"
                                 StrokeThickness="1"
-                                BackgroundColor="{StaticResource BackgroundCard}" Stroke="{StaticResource BorderDefaultBrush}">
-                                <Border.StrokeShape>
-                                    <RoundRectangle CornerRadius="5" />
-                                </Border.StrokeShape>
+                                StrokeShape="RoundRectangle 5"
+                                BackgroundColor="{StaticResource BackgroundCard}"
+                                Stroke="{StaticResource BorderDefaultBrush}">
                                 <Border.Triggers>
                                     <DataTrigger TargetType="Border" Binding="{Binding IsCopyFeedbackActive}" Value="True">
                                         <Setter Property="BackgroundColor" Value="#20272E" />
-                                        <Setter Property="StrokeThickness" Value="1" />
                                         <Setter Property="Stroke" Value="#536D81" />
                                     </DataTrigger>
                                 </Border.Triggers>
-    
-                                <Grid RowDefinitions="Auto,Auto" RowSpacing="10" ColumnDefinitions="*,Auto">
-                                    <Grid.GestureRecognizers>
-                                        <TapGestureRecognizer
-                                            Command="{Binding Source={RelativeSource AncestorType={x:Type viewmodels:AuthenticatorViewModel}}, Path=CopyCodeCommand}"
-                                            CommandParameter="{Binding .}" />
-                                    </Grid.GestureRecognizers>
-    
-                                    <!-- Details -->
-                                    <VerticalStackLayout Grid.Row="0" Grid.Column="0" Spacing="3">
+
+                                <Grid RowDefinitions="Auto,Auto" RowSpacing="10" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <VerticalStackLayout Spacing="3">
+                                        <VerticalStackLayout.GestureRecognizers>
+                                            <TapGestureRecognizer
+                                                Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.CopyCodeCommand}"
+                                                CommandParameter="{Binding .}" />
+                                        </VerticalStackLayout.GestureRecognizers>
                                         <Label
                                             Text="{Binding Issuer}"
                                             FontSize="14"
                                             FontAttributes="Bold"
-                                            TextColor="White" />
+                                            TextColor="White"
+                                            LineBreakMode="TailTruncation" />
                                         <Label
                                             Text="{Binding AccountName}"
                                             FontSize="12"
                                             TextColor="{StaticResource TextTertiary}"
                                             LineBreakMode="TailTruncation" />
                                     </VerticalStackLayout>
-    
-                                    <!-- Action Buttons -->
-                                    <HorizontalStackLayout
-                                        Grid.Row="0"
-                                        Grid.Column="1"
-                                        Spacing="6"
-                                        VerticalOptions="Start"
-                                        HorizontalOptions="End">
-                                        <Border
-                                            WidthRequest="30"
-                                            HeightRequest="30"
-                                            BackgroundColor="{StaticResource BorderDefault}"
-                                            StrokeThickness="0"
-                                            VerticalOptions="Center">
-                                            <Border.StrokeShape>
-                                                <RoundRectangle CornerRadius="3" />
-                                            </Border.StrokeShape>
-                                            <Border.Triggers>
-                                                <DataTrigger TargetType="Border" Binding="{Binding IsCopyFeedbackActive}" Value="True">
-                                                    <Setter Property="BackgroundColor" Value="#536D81" />
+
+                                    <HorizontalStackLayout Grid.Column="1" Spacing="6" VerticalOptions="Start">
+                                        <ImageButton
+                                            Style="{StaticResource EntryActionStyle}"
+                                            Source="copy.png"
+                                            SemanticProperties.Description="Code kopieren"
+                                            ToolTipProperties.Text="Code kopieren"
+                                            Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.CopyCodeCommand}"
+                                            CommandParameter="{Binding .}">
+                                            <ImageButton.Triggers>
+                                                <DataTrigger TargetType="ImageButton" Binding="{Binding IsCopyFeedbackActive}" Value="True">
+                                                    <Setter Property="BackgroundColor" Value="{StaticResource BrandPrimary}" />
                                                 </DataTrigger>
-                                            </Border.Triggers>
-                                            <Border.GestureRecognizers>
-                                                <TapGestureRecognizer
-                                                    Command="{Binding Source={RelativeSource AncestorType={x:Type viewmodels:AuthenticatorViewModel}}, Path=CopyCodeCommand}"
-                                                    CommandParameter="{Binding .}" />
-                                            </Border.GestureRecognizers>
-                                            <Image
-                                                Source="copy.png"
-                                                WidthRequest="14"
-                                                HeightRequest="14"
-                                                HorizontalOptions="Center"
-                                                VerticalOptions="Center" />
-                                        </Border>
-                                        <Border
-                                            WidthRequest="30"
-                                            HeightRequest="30"
+                                            </ImageButton.Triggers>
+                                        </ImageButton>
+                                        <ImageButton
+                                            Style="{StaticResource EntryActionStyle}"
+                                            Source="pencil.png"
+                                            SemanticProperties.Description="Eintrag bearbeiten"
+                                            ToolTipProperties.Text="Eintrag bearbeiten"
+                                            Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.EditEntryCommand}"
+                                            CommandParameter="{Binding .}" />
+                                        <ImageButton
+                                            Style="{StaticResource EntryActionStyle}"
+                                            Source="trash.png"
+                                            SemanticProperties.Description="Eintrag löschen"
+                                            ToolTipProperties.Text="Eintrag löschen"
                                             BackgroundColor="{StaticResource IconButtonDestructive}"
-                                            StrokeThickness="0"
-                                            VerticalOptions="Center">
-                                            <Border.StrokeShape>
-                                                <RoundRectangle CornerRadius="3" />
-                                            </Border.StrokeShape>
-                                            <Border.GestureRecognizers>
-                                                <TapGestureRecognizer
-                                                    Command="{Binding Source={RelativeSource AncestorType={x:Type viewmodels:AuthenticatorViewModel}}, Path=DeleteEntryCommand}"
-                                                    CommandParameter="{Binding .}" />
-                                            </Border.GestureRecognizers>
-                                            <Image
-                                                Source="trash.png"
-                                                WidthRequest="14"
-                                                HeightRequest="14"
-                                                HorizontalOptions="Center"
-                                                VerticalOptions="Center" />
-                                        </Border>
+                                            Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.DeleteEntryCommand}"
+                                            CommandParameter="{Binding .}" />
                                     </HorizontalStackLayout>
-    
-                                    <!-- Code -->
-                                    <Label
-                                        Grid.Row="1"
-                                        Grid.Column="0"
-                                        Text="{Binding Code}"
-                                        FontSize="32"
-                                        FontAttributes="Bold"
-                                        TextColor="White"
-                                        FontFamily="OpenSansSemibold" />
-    
-                                    <!-- Progress/Timer -->
-                                    <Grid
-                                        Grid.Row="1"
-                                        Grid.Column="1"
-                                        VerticalOptions="Center"
-                                        WidthRequest="44"
-                                        RowDefinitions="Auto,*">
+
+                                    <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,44" ColumnSpacing="8">
+                                        <Grid.GestureRecognizers>
+                                            <TapGestureRecognizer
+                                                Command="{Binding Source={x:Reference AuthenticatorRoot}, Path=BindingContext.CopyCodeCommand}"
+                                                CommandParameter="{Binding .}" />
+                                        </Grid.GestureRecognizers>
                                         <Label
-                                            Grid.Row="0"
-                                            Text="{Binding RemainingSeconds}"
-                                            HorizontalOptions="Center"
-                                            TextColor="{StaticResource TextDisabled}"
-                                            FontSize="12"
-                                            ZIndex="10"
-                                            Margin="0,0,0,2" />
-                                        <Border
-                                            Grid.Row="1"
-                                            VerticalOptions="Center"
-                                            HeightRequest="4"
-                                            WidthRequest="44"
-                                            BackgroundColor="Transparent"
-                                            Padding="0">
+                                            Text="{Binding Code}"
+                                            FontSize="32"
+                                            FontAttributes="Bold"
+                                            TextColor="White"
+                                            FontFamily="OpenSansSemibold" />
+                                        <VerticalStackLayout Grid.Column="1" VerticalOptions="Center" Spacing="6">
+                                            <Label
+                                                Text="{Binding RemainingSeconds}"
+                                                HorizontalOptions="Center"
+                                                TextColor="{StaticResource TextDisabled}"
+                                                FontSize="12" />
                                             <ProgressBar
                                                 Progress="{Binding Progress}"
                                                 ProgressColor="{StaticResource BrandPrimary}"
                                                 ScaleY="4"
-                                                WidthRequest="44"
-                                                BackgroundColor="{StaticResource BorderDefault}"
-                                                VerticalOptions="Center"
-                                                HorizontalOptions="Center" />
-                                        </Border>
+                                                BackgroundColor="{StaticResource BorderDefault}" />
+                                        </VerticalStackLayout>
                                     </Grid>
                                 </Grid>
                             </Border>
-                            </Grid>
-                        </DataTemplate>
-                    </BindableLayout.ItemTemplate>
-                </VerticalStackLayout>
-            </ScrollView>
-        </RefreshView>
+                        </Grid>
+                    </ViewCell>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <VerticalStackLayout
+            Grid.Row="1"
+            Padding="16"
+            Spacing="10"
+            HorizontalOptions="Center"
+            VerticalOptions="Center"
+            IsVisible="False">
+            <VerticalStackLayout.Triggers>
+                <DataTrigger TargetType="VerticalStackLayout" Binding="{Binding EntryGroups.Count}" Value="0">
+                    <Setter Property="IsVisible" Value="True" />
+                </DataTrigger>
+            </VerticalStackLayout.Triggers>
+            <Label
+                Text="Keine Einträge"
+                FontSize="14"
+                FontAttributes="Bold"
+                HorizontalTextAlignment="Center"
+                TextColor="{StaticResource TextSecondary}">
+                <Label.Triggers>
+                    <DataTrigger TargetType="Label" Binding="{Binding HasEntries}" Value="True">
+                        <Setter Property="Text" Value="Keine Treffer" />
+                    </DataTrigger>
+                </Label.Triggers>
+            </Label>
+            <Label
+                Text="Füge deinen ersten 2FA-Eintrag hinzu."
+                FontSize="12"
+                HorizontalTextAlignment="Center"
+                TextColor="{StaticResource TextTertiary}">
+                <Label.Triggers>
+                    <DataTrigger TargetType="Label" Binding="{Binding HasEntries}" Value="True">
+                        <Setter Property="Text" Value="Ändere die Suche oder den Kategoriefilter." />
+                    </DataTrigger>
+                </Label.Triggers>
+            </Label>
+            <Button
+                Text="Eintrag hinzufügen"
+                Command="{Binding AddEntryCommand}"
+                BackgroundColor="{StaticResource BackgroundInput}"
+                TextColor="{StaticResource TextSecondary}"
+                BorderColor="{StaticResource BrandPrimary}"
+                BorderWidth="1"
+                CornerRadius="4"
+                HeightRequest="40"
+                Padding="14,6"
+                FontSize="12"
+                Margin="0,6,0,0">
+                <Button.Triggers>
+                    <DataTrigger TargetType="Button" Binding="{Binding HasEntries}" Value="True">
+                        <Setter Property="Text" Value="Suche und Filter zurücksetzen" />
+                        <Setter Property="Command" Value="{Binding ResetFiltersCommand}" />
+                    </DataTrigger>
+                </Button.Triggers>
+            </Button>
+        </VerticalStackLayout>
     </Grid>
 </ContentPage>

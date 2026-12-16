@@ -89,63 +89,51 @@ public class TotpService
         }
     }
 
-    public async Task AddOrUpdateEntryAsync(TotpEntry entry, CancellationToken cancellationToken = default)
+    public Task AddOrUpdateEntryAsync(TotpEntry entry, CancellationToken cancellationToken = default)
     {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
+        ArgumentNullException.ThrowIfNull(entry);
+        return SaveEntryChangeAsync(entries =>
         {
-            ArgumentNullException.ThrowIfNull(entry);
-            EnsureUnlocked();
+            var existing = entries.FirstOrDefault(e => e.Id == entry.Id);
+            if (existing is not null)
+                return existing.UpdateMetadata(entry.Issuer, entry.AccountName, entry.Category);
 
-            await MutateEntriesAsync(entries =>
-            {
-                entry.ModifiedAt = DateTimeOffset.UtcNow;
-                entry.IsDeleted = false; // Restore if it was deleted
-
-                var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
-                if (existingIndex >= 0)
-                {
-                    entries[existingIndex] = entry;
-                }
-                else
-                {
-                    entries.Add(entry);
-                }
-
-                return true;
-            }, cancellationToken).ConfigureAwait(false);
-
-            EntriesChanged?.Invoke(this, EventArgs.Empty);
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
+            entry.ModifiedAt = DateTimeOffset.UtcNow;
+            entry.IsDeleted = false;
+            entries.Add(entry);
+            return true;
+        }, cancellationToken);
     }
 
-    public async Task DeleteEntryAsync(Guid entryId, CancellationToken cancellationToken = default)
+    public Task UpdateEntryMetadataAsync(Guid entryId, string issuer, string accountName, string category,
+        CancellationToken cancellationToken = default)
+        => SaveEntryChangeAsync(entries =>
+        {
+            // Only the stored entry owns the secret. The editor never passes OTP material back.
+            var entry = entries.FirstOrDefault(e => e.Id == entryId)
+                ?? throw new InvalidOperationException("Der Authenticator-Eintrag ist nicht mehr vorhanden.");
+            return entry.UpdateMetadata(issuer, accountName, category);
+        }, cancellationToken);
+
+    public Task DeleteEntryAsync(Guid entryId, CancellationToken cancellationToken = default)
+        => SaveEntryChangeAsync(entries =>
+        {
+            var entry = entries.FirstOrDefault(e => e.Id == entryId);
+            if (entry is null) return false;
+
+            entry.IsDeleted = true;
+            entry.ModifiedAt = DateTimeOffset.UtcNow;
+            return true;
+        }, cancellationToken);
+
+    private async Task SaveEntryChangeAsync(Func<List<TotpEntry>, bool> mutate, CancellationToken cancellationToken)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
             EnsureUnlocked();
-
-            await MutateEntriesAsync(entries =>
-            {
-                var entry = entries.FirstOrDefault(e => e.Id == entryId);
-                if (entry is null)
-                {
-                    return false;
-                }
-
-                // Soft delete
-                entry.IsDeleted = true;
-                entry.ModifiedAt = DateTimeOffset.UtcNow;
-                return true;
-            }, cancellationToken).ConfigureAwait(false);
-
-            EntriesChanged?.Invoke(this, EventArgs.Empty);
+            if (await MutateEntriesAsync(mutate, cancellationToken).ConfigureAwait(false))
+                EntriesChanged?.Invoke(this, EventArgs.Empty);
         }
         catch
         {
@@ -159,7 +147,8 @@ public class TotpService
     /// large export is saved and synchronized only once. Accounts that already exist with the
     /// same secret and settings are skipped, unsupported ones (HOTP, MD5) are only counted.
     /// </summary>
-    public async Task<TotpImportResult> ImportAccountsAsync(IEnumerable<OtpAccount> accounts, CancellationToken cancellationToken = default)
+    public async Task<TotpImportResult> ImportAccountsAsync(IEnumerable<OtpAccount> accounts,
+        CancellationToken cancellationToken = default, string? category = null)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
@@ -169,7 +158,8 @@ public class TotpService
 
             var accountList = accounts.ToList();
             var unsupported = accountList.Count(a => !a.IsSupported);
-            var candidates = accountList.Where(a => a.IsSupported).Select(ToTotpEntry).ToList();
+            var importCategory = category?.Trim() ?? string.Empty;
+            var candidates = accountList.Where(a => a.IsSupported).Select(a => ToTotpEntry(a, importCategory)).ToList();
             var added = new List<TotpEntry>();
             var duplicates = 0;
 
@@ -210,10 +200,11 @@ public class TotpService
         }
     }
 
-    private static TotpEntry ToTotpEntry(OtpAccount account) => new()
+    private static TotpEntry ToTotpEntry(OtpAccount account, string category) => new()
     {
         Issuer = account.Issuer,
         AccountName = string.IsNullOrWhiteSpace(account.AccountName) ? "Unbenannt" : account.AccountName,
+        Category = category,
         Secret = account.Secret,
         Algorithm = account.Algorithm switch
         {
@@ -237,15 +228,18 @@ public class TotpService
     /// Saves local edits before contacting the sync provider, so a failed remote sync
     /// cannot discard a newly created authenticator entry.
     /// </summary>
-    private async Task MutateEntriesAsync(Func<List<TotpEntry>, bool> mutate, CancellationToken cancellationToken)
+    private async Task<bool> MutateEntriesAsync(Func<List<TotpEntry>, bool> mutate, CancellationToken cancellationToken)
     {
+        var generation = _encryptionService.LockGeneration;
         await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+            if (!_encryptionService.IsUnlocked || generation != _encryptionService.LockGeneration)
+                throw new InvalidOperationException("Der Authenticator wurde gesperrt.");
             if (!mutate(entries))
             {
-                return;
+                return false;
             }
 
             await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
@@ -274,6 +268,8 @@ public class TotpService
                     });
                 }
             }
+
+            return true;
         }
         finally
         {

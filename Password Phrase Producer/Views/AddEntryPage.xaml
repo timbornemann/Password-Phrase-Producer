@@ -15,7 +15,7 @@
         </LinearGradientBrush>
     </ContentPage.Background>
 
-    <Grid RowDefinitions="Auto, Auto, *">
+    <Grid RowDefinitions="Auto,Auto,Auto,*">
         <!-- Header (Tresor Style) -->
         <Grid Grid.Row="0" Padding="16,16,16,10">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" VerticalOptions="Center">
@@ -43,6 +43,7 @@
                 </Border>
 
                 <Label
+                    x:Name="HeaderLabel"
                     Grid.Column="1"
                     Text="Neuer 2FA-Eintrag"
                     FontSize="18"
@@ -63,8 +64,8 @@
         </Grid>
 
         <!-- Segmented Control (Tabs) -->
-        <Border Grid.Row="1"
-                Margin="16,6,16,16"
+        <Border x:Name="InputTabs" Grid.Row="1"
+                Margin="16,6,16,12"
                 StrokeThickness="0"
                 BackgroundColor="{StaticResource BackgroundInput}">
             <Border.StrokeShape>
@@ -78,26 +79,49 @@
             </Grid>
         </Border>
 
-        <!-- Use a Grid to stack views and toggle visibility -->
-        <Grid Grid.Row="2">
+        <!-- One category applies to the manual entry or the full QR import. -->
+        <VerticalStackLayout Grid.Row="2" Margin="16,0,16,12" Spacing="4">
+            <Label Text="Kategorie" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
+            <controls:FramedEntry x:Name="EntryCategory" Placeholder="Allgemein" TextColor="White"
+                                  BackgroundColor="{StaticResource BackgroundInput}" PlaceholderColor="{StaticResource TextMuted}"
+                                  HeightRequest="44" ClearButtonVisibility="WhileEditing"
+                                  TextChanged="OnCategoryInputChanged" Focused="OnCategoryInputChanged" Unfocused="OnCategoryInputChanged" />
+            <ScrollView x:Name="SuggestionStrip" IsVisible="False" Orientation="Horizontal" HorizontalScrollBarVisibility="Never">
+                <HorizontalStackLayout x:Name="CategorySuggestions" Spacing="8">
+                    <BindableLayout.ItemTemplate>
+                        <DataTemplate x:DataType="x:String">
+                            <Border Padding="10,6" StrokeShape="RoundRectangle 4" StrokeThickness="0"
+                                    BackgroundColor="{StaticResource BorderDefault}">
+                                <Border.GestureRecognizers>
+                                    <TapGestureRecognizer Tapped="OnCategorySuggestionTapped" CommandParameter="{Binding .}" />
+                                </Border.GestureRecognizers>
+                                <Label Text="{Binding .}" FontSize="11" TextColor="{StaticResource TextSecondary}" />
+                            </Border>
+                        </DataTemplate>
+                    </BindableLayout.ItemTemplate>
+                </HorizontalStackLayout>
+            </ScrollView>
+        </VerticalStackLayout>
+
+        <Grid x:Name="EntryBody" Grid.Row="3">
             <!-- Manual Form -->
-            <ScrollView x:Name="ManualView" IsVisible="True" Padding="16">
-                <VerticalStackLayout Spacing="14">
+            <ScrollView x:Name="ManualView" IsVisible="True" Padding="16,0,16,16">
+                <VerticalStackLayout x:Name="ManualFields" Spacing="14">
                     <VerticalStackLayout Spacing="4">
-                        <Label Text="Aussteller (z.B. Google)" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
-                        <controls:FramedEntry x:Name="EntryIssuer" Placeholder="z.B. Google" TextColor="White"
+                        <Label Text="Aussteller" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
+                        <controls:FramedEntry x:Name="EntryIssuer" Placeholder="z. B. Google" TextColor="White"
                                               BackgroundColor="{StaticResource BackgroundInput}" PlaceholderColor="{StaticResource TextMuted}"
                                               HeightRequest="44" />
                     </VerticalStackLayout>
 
                     <VerticalStackLayout Spacing="4">
-                        <Label Text="Account (z.B. E-Mail)" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
+                        <Label Text="Account" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
                         <controls:FramedEntry x:Name="EntryAccount" Placeholder="user@example.com" TextColor="White"
                                               BackgroundColor="{StaticResource BackgroundInput}" PlaceholderColor="{StaticResource TextMuted}"
                                               HeightRequest="44" />
                     </VerticalStackLayout>
 
-                    <VerticalStackLayout Spacing="4">
+                    <VerticalStackLayout x:Name="SecretSection" Spacing="4">
                         <Label Text="Secret (Base32)" TextColor="{StaticResource TextTertiary}" FontSize="11" FontAttributes="Bold" />
                         <controls:FramedEntry x:Name="EntrySecret" Placeholder="JBSWY..." TextColor="White"
                                               BackgroundColor="{StaticResource BackgroundInput}" PlaceholderColor="{StaticResource TextMuted}"
@@ -108,9 +132,16 @@
                             FontSize="11" />
                     </VerticalStackLayout>
 
-                    <Button Text="Speichern" Clicked="OnSaveClicked"
-                            BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"
-                            Margin="0,14,0,0" HeightRequest="40" CornerRadius="4" FontSize="12" FontAttributes="Bold" />
+                    <Label x:Name="EditHint" IsVisible="False" Text="Das Secret bleibt unverändert."
+                           FontSize="12" TextColor="{StaticResource TextTertiary}" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="12" Margin="0,8,0,0">
+                        <Button Text="Abbrechen" Clicked="OnCloseClicked"
+                                BackgroundColor="{StaticResource BorderDefault}" TextColor="White"
+                                HeightRequest="40" CornerRadius="4" FontSize="12" />
+                        <Button Grid.Column="1" Text="Speichern" Clicked="OnSaveClicked"
+                                BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"
+                                HeightRequest="40" CornerRadius="4" FontSize="12" FontAttributes="Bold" />
+                    </Grid>
                 </VerticalStackLayout>
             </ScrollView>
 
