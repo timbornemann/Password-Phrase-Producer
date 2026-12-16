@@ -25,9 +25,30 @@ public partial class AppShell : Shell
 
         // Register settings route explicitly (not using DataTemplate)
         Routing.RegisterRoute("settings", typeof(SettingsPage));
+        Loaded += ResumeBackupImport;
 
         // Hide default flyout icon on all platforms - we use custom menu buttons
         SetValue(Shell.FlyoutIconProperty, null);
+    }
+
+    private async void ResumeBackupImport(object? sender, EventArgs e)
+    {
+        Loaded -= ResumeBackupImport;
+        if (Application.Current is not App app || app.Windows.FirstOrDefault()?.Page != this || app.PendingBackupImport is not { } file)
+            return;
+        app.PendingBackupImport = null;
+        try
+        {
+            await GoToAsync("//home/settings");
+            if (app.Windows.FirstOrDefault()?.Page == this && CurrentPage is SettingsPage settings)
+                await settings.ImportSelectedFileAsync(file);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Import fortsetzen: {ex.GetType().Name}");
+            if (app.Windows.FirstOrDefault()?.Page == this)
+                await DisplayAlert("Import unterbrochen", "Bitte wähle das Gesamtbackup erneut aus.", "OK");
+        }
     }
 
     private void RegisterModeRoutes()

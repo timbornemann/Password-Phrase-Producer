@@ -296,18 +296,74 @@ public partial class SettingsPage : ContentPage
         }
     }
 
-    private async void OnExportFullBackupClicked(object? sender, EventArgs e) =>
-        await RunVaultActionAsync(ExportFullBackupAsync, "Exportiere Daten …");
+    private async void OnExportFullBackupClicked(object? sender, EventArgs e)
+    {
+        byte[]? encrypted = null;
+        await RunVaultActionAsync(async token =>
+        {
+            encrypted = await ExportFullBackupAsync(token);
+        }, "Exportiere Daten …");
+
+        // A system picker may put the app to sleep. Close all vaults before opening it.
+        if (encrypted is null || !_appLock.IsUnlocked || Shell.Current?.CurrentPage != this) return;
+        _vaultActionBusy = true;
+        try
+        {
+            using var stream = new MemoryStream(encrypted, writable: false);
+            var timestamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
+            var result = await FileSaver.Default.SaveAsync($"full-backup-{timestamp}.json.enc", stream, CancellationToken.None);
+            if (!result.IsSuccessful && result.Exception is not OperationCanceledException)
+                throw new IOException("Gesamtbackup konnte nicht gespeichert werden.", result.Exception);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Backup speichern: {ex.GetType().Name}");
+            if (_appLock.IsUnlocked && Shell.Current?.CurrentPage == this)
+                await this.ShowPopupAsync(new MessagePopup("Export fehlgeschlagen", "Das Gesamtbackup konnte nicht gespeichert werden."));
+        }
+        finally { _vaultActionBusy = false; }
+    }
 
     private async void OnImportFullBackupClicked(object? sender, EventArgs e)
     {
+        if (IsVaultActionBusy || !_appLock.IsUnlocked) return;
+        FileResult? file;
+        _vaultActionBusy = true;
+        try
+        {
+            file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "Gesamtbackup auswählen" });
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Backup auswählen: {ex.GetType().Name}");
+            if (_appLock.IsUnlocked && Shell.Current?.CurrentPage == this)
+                await this.ShowPopupAsync(new MessagePopup("Import fehlgeschlagen", "Die Datei konnte nicht ausgewählt werden."));
+            return;
+        }
+        finally { _vaultActionBusy = false; }
+
+        if (file is null) return;
+        if (!_appLock.IsUnlocked)
+        {
+            // Resume on the next authenticated shell. No file contents or passwords are retained.
+            if (Application.Current is App app) app.PendingBackupImport = file;
+            return;
+        }
+        if (Shell.Current?.CurrentPage == this) await ImportSelectedFileAsync(file);
+    }
+
+    internal async Task ImportSelectedFileAsync(FileResult file)
+    {
+        ShowSettingsCategory("data");
         var success = false;
         await RunVaultActionAsync(async token =>
         {
-            success = await ImportFullBackupAsync(token);
+            success = await ImportFullBackupAsync(file, token);
         }, "Importiere Daten …");
 
-        if (success && _appLock.IsUnlocked)
+        if (success && _appLock.IsUnlocked && Shell.Current?.CurrentPage == this)
             await this.ShowPopupAsync(new SuccessPopup("Erfolg", "Das Gesamtbackup wurde erfolgreich importiert."));
     }
 
@@ -482,7 +538,7 @@ public partial class SettingsPage : ContentPage
 
 
 
-    private async Task ExportFullBackupAsync(CancellationToken token)
+    private async Task<byte[]?> ExportFullBackupAsync(CancellationToken token)
     {
         var filePassword = await DisplayPasswordPromptAsync(
             "Export-Passwort",
@@ -492,32 +548,14 @@ public partial class SettingsPage : ContentPage
 
         if (string.IsNullOrEmpty(filePassword))
         {
-            return;
+            return null;
         }
 
-        var bytes = await Task.Run(() => _viewModel.CreateFullBackupAsync(filePassword, token), token);
-        token.ThrowIfCancellationRequested();
-        await using var stream = new MemoryStream(bytes);
-        var timestamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
-        var result = await FileSaver.Default.SaveAsync($"full-backup-{timestamp}.json.enc", stream, token);
-        if (!result.IsSuccessful && result.Exception is not null)
-        {
-            throw new InvalidOperationException(result.Exception.Message, result.Exception);
-        }
+        return await Task.Run(() => _viewModel.CreateFullBackupAsync(filePassword, token), token);
     }
 
-    private async Task<bool> ImportFullBackupAsync(CancellationToken token)
+    private async Task<bool> ImportFullBackupAsync(FileResult file, CancellationToken token)
     {
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Gesamtbackup auswählen"
-        });
-
-        if (file is null)
-        {
-            return false;
-        }
-
         token.ThrowIfCancellationRequested();
         var filePassword = await DisplayPasswordPromptAsync(
             "Export-Passwort",

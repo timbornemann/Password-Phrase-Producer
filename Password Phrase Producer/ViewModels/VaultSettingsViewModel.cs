@@ -932,44 +932,41 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePassword);
 
-        if (await _vaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false) && !_vaultService.IsUnlocked ||
-            await _dataVaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false) && !_dataVaultService.IsUnlocked ||
-            await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false) && !_totpEncryptionService.IsUnlocked)
-            throw new InvalidOperationException("Für ein Gesamtbackup müssen alle eingerichteten Tresore entsperrt sein.");
+        var passwords = await _vaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false);
+        var data = await _dataVaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false);
+        var authenticator = await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false);
 
-        var backup = new FullBackupDto
+        void EnsureReady()
         {
-            Version = 3,
-            CreatedAt = DateTimeOffset.UtcNow
-        };
-
-        // Export Password Vault if unlocked
-        if (_vaultService.IsUnlocked)
-        {
-            var vaultBackupBytes = await _vaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false);
-            var vaultBackupJson = Encoding.UTF8.GetString(vaultBackupBytes);
-            backup.PasswordVault = JsonSerializer.Deserialize<PortableBackupDto>(vaultBackupJson, _jsonOptions);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (passwords && !_vaultService.IsUnlocked || data && !_dataVaultService.IsUnlocked ||
+                authenticator && !_totpEncryptionService.IsUnlocked)
+                throw new InvalidOperationException("Alle eingerichteten Tresore müssen während des Exports entsperrt bleiben.");
         }
 
-        // Export Data Vault if unlocked
-        if (_dataVaultService.IsUnlocked)
-        {
-            var dataVaultBackupBytes = await _dataVaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false);
-            var dataVaultBackupJson = Encoding.UTF8.GetString(dataVaultBackupBytes);
-            backup.DataVault = JsonSerializer.Deserialize<PortableBackupDto>(dataVaultBackupJson, _jsonOptions);
-        }
+        PortableBackupDto ReadSection(byte[] bytes) =>
+            JsonSerializer.Deserialize<PortableBackupDto>(bytes, _jsonOptions)
+            ?? throw new InvalidDataException("Der exportierte Tresor ist unvollständig.");
 
-        // Export Authenticator if unlocked (now uses encrypted format)
-        if (_totpEncryptionService.IsUnlocked)
-        {
-            var authBackupBytes = await _totpService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false);
-            var authBackupJson = Encoding.UTF8.GetString(authBackupBytes);
-            backup.AuthenticatorEncrypted = JsonSerializer.Deserialize<PortableBackupDto>(authBackupJson, _jsonOptions);
-        }
+        // Keep the set of sections fixed even if the user locks a vault while an export is running.
+        EnsureReady();
+        var backup = new FullBackupDto { Version = 3, CreatedAt = DateTimeOffset.UtcNow };
+        if (passwords)
+            backup.PasswordVault = ReadSection(await _vaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false));
 
+        EnsureReady();
+        if (data)
+            backup.DataVault = ReadSection(await _dataVaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false));
+
+        EnsureReady();
+        if (authenticator)
+            backup.AuthenticatorEncrypted = ReadSection(await _totpService.ExportWithFilePasswordAsync(filePassword, cancellationToken).ConfigureAwait(false));
+
+        EnsureReady();
         FullBackupIntegrity.Seal(backup, filePassword, _jsonOptions);
-        var json = JsonSerializer.Serialize(backup, _jsonOptions);
-        return Encoding.UTF8.GetBytes(json);
+        var result = JsonSerializer.SerializeToUtf8Bytes(backup, _jsonOptions);
+        EnsureReady();
+        return result;
     }
 
     public async Task<bool> RestoreFullBackupAsync(Stream backupStream, string filePassword,
@@ -982,6 +979,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         var backup = JsonSerializer.Deserialize<FullBackupDto>(json, _jsonOptions)
                      ?? throw new InvalidOperationException("Ungültiges Backup-Format.");
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (backup.Version == 3)
         {
             FullBackupIntegrity.Verify(backup, filePassword, _jsonOptions);
@@ -996,11 +994,17 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         {
             throw new InvalidDataException("Nicht unterstütztes oder leeres Gesamtbackup.");
         }
-        if (backup.PasswordVault is not null && !_vaultService.IsUnlocked ||
-            backup.DataVault is not null && !_dataVaultService.IsUnlocked ||
-            backup.AuthenticatorEncrypted is not null && !_totpEncryptionService.IsUnlocked)
-            throw new InvalidOperationException("Alle enthaltenen Tresore müssen vor dem Import entsperrt sein.");
 
+        void EnsureReady()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (backup.PasswordVault is not null && !_vaultService.IsUnlocked ||
+                backup.DataVault is not null && !_dataVaultService.IsUnlocked ||
+                backup.AuthenticatorEncrypted is not null && !_totpEncryptionService.IsUnlocked)
+                throw new InvalidOperationException("Alle enthaltenen Tresore müssen während des Imports entsperrt bleiben.");
+        }
+
+        EnsureReady();
         // Check every encrypted section before changing any local vault.
         if (backup.PasswordVault is not null) BackupInput.VerifyDecryptable(backup.PasswordVault, filePassword, bytes =>
         {
@@ -1008,12 +1012,14 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
             foreach (var entry in snapshot.Entries) _ = entry.ToModel();
         });
+        cancellationToken.ThrowIfCancellationRequested();
         if (backup.DataVault is not null) BackupInput.VerifyDecryptable(backup.DataVault, filePassword, bytes =>
         {
             var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(bytes, _jsonOptions);
             if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Datentresor-Snapshot.");
             foreach (var entry in snapshot.Entries) _ = entry.ToModel();
         });
+        cancellationToken.ThrowIfCancellationRequested();
         if (backup.AuthenticatorEncrypted is not null) BackupInput.VerifyDecryptable(backup.AuthenticatorEncrypted, filePassword, bytes =>
         {
             var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(bytes, _jsonOptions);
@@ -1021,34 +1027,35 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             foreach (var entry in snapshot.Entries) _ = entry.ToModel();
         });
 
-        // Restore Password Vault if present and unlocked
-        if (backup.PasswordVault is not null && _vaultService.IsUnlocked)
+        EnsureReady();
+        if (backup.PasswordVault is not null)
         {
             var vaultJson = JsonSerializer.Serialize(backup.PasswordVault, _jsonOptions);
             using var vaultStream = new MemoryStream(Encoding.UTF8.GetBytes(vaultJson));
             await _vaultService.ImportWithFilePasswordAsync(vaultStream, filePassword, cancellationToken).ConfigureAwait(false);
         }
 
-        // Restore Data Vault if present and unlocked
-        if (backup.DataVault is not null && _dataVaultService.IsUnlocked)
+        // Password and data vaults lock themselves after import. Subsequent services
+        // check their own key and must reject a lock instead of skipping the section.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (backup.DataVault is not null)
         {
             var dataVaultJson = JsonSerializer.Serialize(backup.DataVault, _jsonOptions);
             using var dataVaultStream = new MemoryStream(Encoding.UTF8.GetBytes(dataVaultJson));
             await _dataVaultService.ImportWithFilePasswordAsync(dataVaultStream, filePassword, cancellationToken).ConfigureAwait(false);
         }
 
-        // Restore Authenticator if present and unlocked (prefer encrypted format)
-        if (backup.AuthenticatorEncrypted is not null && _totpEncryptionService.IsUnlocked)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (backup.AuthenticatorEncrypted is not null)
         {
             var authJson = JsonSerializer.Serialize(backup.AuthenticatorEncrypted, _jsonOptions);
             using var authStream = new MemoryStream(Encoding.UTF8.GetBytes(authJson));
             await _totpService.ImportWithFilePasswordAsync(authStream, filePassword, cancellationToken).ConfigureAwait(false);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return true;
-
     }
-
 
     private async Task ChangeMasterPasswordAsync()
     {

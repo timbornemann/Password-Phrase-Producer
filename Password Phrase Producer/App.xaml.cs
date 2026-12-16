@@ -19,6 +19,7 @@ namespace Password_Phrase_Producer
         private bool _storageChecked;
         private bool _sleeping;
         private long _navigationGeneration;
+        internal FileResult? PendingBackupImport { get; set; }
 
         public App(IServiceProvider serviceProvider, IAppLockService appLockService, IUnlockAttemptGate attemptGate,
             LocalTransferActivity localTransferActivity)
@@ -37,6 +38,7 @@ namespace Password_Phrase_Producer
                 VaultNavigationCoordinator.ClearAllPending();
                 MainThread.BeginInvokeOnMainThread(() =>
                 {
+                    PendingBackupImport = null;
                     if (!_sleeping && !_appLockService.IsUnlocked && MainPage is not AppLoginPage)
                         MainPage = _serviceProvider.GetRequiredService<AppLoginPage>();
                 });
@@ -57,6 +59,7 @@ namespace Password_Phrase_Producer
         {
             // Remove secrets and sensitive pages before the OS can retain an app preview.
             _sleeping = true;
+            PendingBackupImport = null;
             _navigationGeneration++;
             _appLockService.Lock();
             _serviceProvider.GetRequiredService<PasswordVaultService>().Lock();

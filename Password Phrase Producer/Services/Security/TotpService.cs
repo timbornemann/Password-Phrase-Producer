@@ -385,7 +385,6 @@ public class TotpService
             NewPasswordPolicy.Validate(filePassword, nameof(filePassword));
             EnsureUnlocked();
 
-            const int KeySizeBytes = 32;
             const int SaltSizeBytes = 16;
             const int Pbkdf2Iterations = 600_000;
 
