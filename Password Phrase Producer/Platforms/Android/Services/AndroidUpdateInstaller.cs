@@ -45,16 +45,18 @@ public sealed class AndroidUpdateInstaller : IPlatformUpdateInstaller
     public async Task PrepareAsync(UpdateRelease release, string packagePath, CancellationToken cancellationToken)
     {
         VerifyApk(packagePath, release.BuildNumber);
-        if (Build.VERSION.SdkInt >= BuildVersionCodes.O && !_context.PackageManager!.CanRequestPackageInstalls())
+        if (OperatingSystem.IsAndroidVersionAtLeast(26) && !_context.PackageManager!.CanRequestPackageInstalls())
         {
             _permissionReturned = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
+                var action = Settings.ActionManageUnknownAppSources;
                 await MainThread.InvokeOnMainThreadAsync(() =>
                 {
-                    var intent = new Intent(Settings.ActionManageUnknownAppSources,
+                    var intent = new Intent(action,
                         global::Android.Net.Uri.Parse("package:" + _context.PackageName));
-                    Platform.CurrentActivity!.StartActivity(intent);
+                    var activity = Platform.CurrentActivity ?? throw new InvalidOperationException("Bitte öffne die App, um das Update zu starten.");
+                    activity.StartActivity(intent);
                 });
                 await _permissionReturned.Task.WaitAsync(TimeSpan.FromMinutes(5), cancellationToken);
                 if (!_context.PackageManager.CanRequestPackageInstalls())
@@ -71,8 +73,8 @@ public sealed class AndroidUpdateInstaller : IPlatformUpdateInstaller
         var apk = manager.GetPackageArchiveInfo(path, PackageInfoFlags.Signatures)
             ?? throw new InvalidDataException("Die APK kann nicht gelesen werden.");
         var current = manager.GetPackageInfo(_context.PackageName!, PackageInfoFlags.Signatures)!;
-        var apkVersion = Build.VERSION.SdkInt >= BuildVersionCodes.P ? apk.LongVersionCode : apk.VersionCode;
-        var installedVersion = Build.VERSION.SdkInt >= BuildVersionCodes.P ? current.LongVersionCode : current.VersionCode;
+        var apkVersion = OperatingSystem.IsAndroidVersionAtLeast(28) ? apk.LongVersionCode : apk.VersionCode;
+        var installedVersion = OperatingSystem.IsAndroidVersionAtLeast(28) ? current.LongVersionCode : current.VersionCode;
         if (apk.PackageName != UpdateIdentity.AndroidPackageId || apk.PackageName != current.PackageName ||
             apkVersion != buildNumber || apkVersion <= installedVersion)
             throw new InvalidDataException("Die APK passt nicht zu dieser App oder ist nicht neuer.");
@@ -90,7 +92,7 @@ public sealed class AndroidUpdateInstaller : IPlatformUpdateInstaller
         using var parameters = new PackageInstaller.SessionParams(PackageInstallMode.FullInstall);
         parameters.SetAppPackageName(_context.PackageName);
         parameters.SetSize(release.Artifact.Size);
-        if (Build.VERSION.SdkInt >= BuildVersionCodes.S)
+        if (OperatingSystem.IsAndroidVersionAtLeast(31))
             parameters.SetRequireUserAction((int)PackageInstallUserAction.Required);
         var id = installer.CreateSession(parameters);
         _sessionId = id;
@@ -107,7 +109,7 @@ public sealed class AndroidUpdateInstaller : IPlatformUpdateInstaller
             var callback = new Intent(_context, typeof(UpdateInstallReceiver));
             callback.PutExtra("ppp.session", id);
             var flags = PendingIntentFlags.UpdateCurrent;
-            if (Build.VERSION.SdkInt >= BuildVersionCodes.S) flags |= PendingIntentFlags.Mutable;
+            if (OperatingSystem.IsAndroidVersionAtLeast(31)) flags |= PendingIntentFlags.Mutable;
             using var pending = PendingIntent.GetBroadcast(_context, id, callback, flags)!;
             cancellationToken.ThrowIfCancellationRequested();
             session.Commit(pending.IntentSender);

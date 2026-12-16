@@ -15,6 +15,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     public Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(23)) return Task.FromResult(false);
         var context = Microsoft.Maui.ApplicationModel.Platform.CurrentActivity ?? Microsoft.Maui.ApplicationModel.Platform.AppContext;
         if (context is null)
         {
@@ -230,14 +231,17 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     private void GenerateKey()
     {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(23))
+            throw Unavailable("Android does not support biometric keys on this device.");
         var keyGenerator = Javax.Crypto.KeyGenerator.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmAes, AndroidKeyStore)
             ?? throw Unavailable("The biometric key generator is unavailable.");
         var builder = new Android.Security.Keystore.KeyGenParameterSpec.Builder(KeyAlias, 
              Android.Security.Keystore.KeyStorePurpose.Encrypt | Android.Security.Keystore.KeyStorePurpose.Decrypt)
              .SetBlockModes(Android.Security.Keystore.KeyProperties.BlockModeCbc)
              .SetEncryptionPaddings(Android.Security.Keystore.KeyProperties.EncryptionPaddingPkcs7)
-             .SetUserAuthenticationRequired(true) // Crucial for security
-             .SetInvalidatedByBiometricEnrollment(true);
+             .SetUserAuthenticationRequired(true);
+        if (OperatingSystem.IsAndroidVersionAtLeast(24))
+            builder.SetInvalidatedByBiometricEnrollment(true);
         
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {

@@ -48,7 +48,7 @@ public sealed class UpdateNetworkPolicy : IUpdateNetworkPolicy
         if (manager is not null)
         {
             _observer = new NetworkObserver(() => Changed?.Invoke(this, EventArgs.Empty));
-            if (global::Android.OS.Build.VERSION.SdkInt >= global::Android.OS.BuildVersionCodes.N)
+            if (OperatingSystem.IsAndroidVersionAtLeast(24))
                 manager.RegisterDefaultNetworkCallback(_observer);
             else
             {
