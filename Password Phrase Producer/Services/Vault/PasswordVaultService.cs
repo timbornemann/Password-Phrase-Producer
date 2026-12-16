@@ -660,6 +660,7 @@ public class PasswordVaultService
                 if (entry.IsDeleted || !candidates.Contains((entry.Id, entry.AuthenticatorEntryId))) continue;
                 var edit = entry.Clone();
                 edit.AuthenticatorEntryId = null;
+                edit.BackupCodeUsageBaseModifiedAt = null;
                 if (!string.IsNullOrEmpty(edit.Password))
                     edit.PasswordChangedAt = PasswordAgePolicy.LastKnownChange(entry);
                 edit.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
@@ -708,8 +709,29 @@ public class PasswordVaultService
         => MutateEntryAsync(id, expectedModifiedAt, current =>
             PasswordChangeWorkflow.Apply(current ?? throw new VaultEntryConflictException(), action), cancellationToken);
 
+    public Task<PasswordVaultEntry> SetBackupCodeUsedAsync(PasswordVaultEntry snapshot,
+        int index, bool used, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if ((uint)index >= (uint)snapshot.BackupCodes.Length) throw new VaultEntryConflictException();
+        var expectedCode = snapshot.BackupCodes[index];
+        var expectedList = snapshot.BackupCodesReplacedAt;
+        var expectedUse = snapshot.BackupCodeUses.ElementAtOrDefault(index);
+        return MutateEntryAsync(snapshot.Id, snapshot.ModifiedAt, current =>
+        {
+            // Independent merges can produce the same timestamp for different lists.
+            if (current is null || current.BackupCodesReplacedAt != expectedList ||
+                current.BackupCodes.ElementAtOrDefault(index) != expectedCode ||
+                current.BackupCodeUses.ElementAtOrDefault(index) != expectedUse)
+                throw new VaultEntryConflictException();
+            var edit = current.Clone();
+            edit.SetBackupCodeUsed(index, used);
+            return edit;
+        }, cancellationToken, usageOnly: true);
+    }
+
     private async Task<PasswordVaultEntry> MutateEntryAsync(Guid id, DateTimeOffset? expectedModifiedAt,
-        Func<PasswordVaultEntry?, PasswordVaultEntry> mutate, CancellationToken cancellationToken)
+        Func<PasswordVaultEntry?, PasswordVaultEntry> mutate, CancellationToken cancellationToken, bool usageOnly = false)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
@@ -737,16 +759,21 @@ public class PasswordVaultService
                 }
                 var existingIndex = entries.FindIndex(e => e.Id == id);
                 var current = existingIndex >= 0 ? entries[existingIndex] : null;
-                try { PasswordChangeWorkflow.RequireRevision(current, expectedModifiedAt); }
+                PasswordVaultEntry entry;
+                try
+                {
+                    PasswordChangeWorkflow.RequireRevision(current, expectedModifiedAt);
+                    EnsureUnlocked();
+                    entry = mutate(current);
+                }
                 catch (VaultEntryConflictException)
                 {
                     await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
                     MessagingCenter.Send(this, VaultMessages.EntriesChanged);
                     throw;
                 }
-                EnsureUnlocked();
-                var entry = mutate(current);
-                entry.BackupCodes = BackupCodeList.Normalize(entry.BackupCodes);
+                if (!usageOnly) entry.BackupCodeUsageBaseModifiedAt = null;
+                entry.SetBackupCodes(entry.BackupCodes, replaceAll: false);
                 if (entry.Id == Guid.Empty)
                 {
                     entry.Id = Guid.NewGuid();
@@ -815,6 +842,10 @@ public class PasswordVaultService
                 {
                     entry.IsDeleted = true;
                     entry.BackupCodes = [];
+                    entry.BackupCodeUses = [];
+                    entry.BackupCodesReplacedAt = null;
+                    entry.BackupCodesModifiedAt = null;
+                    entry.BackupCodeUsageBaseModifiedAt = null;
                     entry.AuthenticatorEntryId = null;
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
                     await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);

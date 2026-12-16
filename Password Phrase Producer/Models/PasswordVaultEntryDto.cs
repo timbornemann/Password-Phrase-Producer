@@ -18,6 +18,17 @@ public class PasswordVaultEntryDto
 
     public string[] BackupCodes { get; set; } = [];
 
+    public BackupCodeUse?[] BackupCodeUses { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? BackupCodesReplacedAt { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? BackupCodesModifiedAt { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? BackupCodeUsageBaseModifiedAt { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? AuthenticatorEntryId { get; set; }
 
@@ -35,6 +46,7 @@ public class PasswordVaultEntryDto
 
     public static PasswordVaultEntryDto FromModel(PasswordVaultEntry entry)
     {
+        var backup = PrepareBackupCodes(entry.IsDeleted, entry.BackupCodes, entry.BackupCodeUses);
         return new PasswordVaultEntryDto
         {
             Id = entry.Id,
@@ -43,7 +55,12 @@ public class PasswordVaultEntryDto
             Password = entry.Password,
             PendingPassword = entry.PendingPassword,
             PreviousPassword = entry.PreviousPassword,
-            BackupCodes = entry.IsDeleted ? [] : BackupCodeList.Normalize(entry.BackupCodes),
+            BackupCodes = backup.Codes,
+            BackupCodeUses = backup.Uses,
+            BackupCodesReplacedAt = entry.IsDeleted ? null : ValidateListRevision(entry.BackupCodesReplacedAt),
+            BackupCodesModifiedAt = entry.IsDeleted ? null : ValidateListRevision(entry.BackupCodesModifiedAt),
+            BackupCodeUsageBaseModifiedAt = entry.IsDeleted ? null
+                : ValidateUsageBase(entry.BackupCodeUsageBaseModifiedAt, entry.ModifiedAt),
             AuthenticatorEntryId = entry.IsDeleted ? null : entry.AuthenticatorEntryId,
             Category = entry.Category,
             Url = entry.Url,
@@ -57,6 +74,7 @@ public class PasswordVaultEntryDto
 
     public PasswordVaultEntry ToModel()
     {
+        var backup = PrepareBackupCodes(IsDeleted, BackupCodes, BackupCodeUses);
         return new PasswordVaultEntry
         {
             Id = Id == Guid.Empty ? Guid.NewGuid() : Id,
@@ -65,7 +83,11 @@ public class PasswordVaultEntryDto
             Password = Password ?? string.Empty,
             PendingPassword = PendingPassword ?? string.Empty,
             PreviousPassword = PreviousPassword ?? string.Empty,
-            BackupCodes = IsDeleted ? [] : BackupCodeList.Normalize(BackupCodes),
+            BackupCodes = backup.Codes,
+            BackupCodeUses = backup.Uses,
+            BackupCodesReplacedAt = IsDeleted ? null : ValidateListRevision(BackupCodesReplacedAt),
+            BackupCodesModifiedAt = IsDeleted ? null : ValidateListRevision(BackupCodesModifiedAt),
+            BackupCodeUsageBaseModifiedAt = IsDeleted ? null : ValidateUsageBase(BackupCodeUsageBaseModifiedAt, ModifiedAt),
             AuthenticatorEntryId = IsDeleted ? null : AuthenticatorEntryId,
             Category = Category,
             Url = Url,
@@ -75,5 +97,30 @@ public class PasswordVaultEntryDto
             PasswordChangedAt = PasswordChangedAt,
             IsDeleted = IsDeleted
         };
+    }
+
+    private static (string[] Codes, BackupCodeUse?[] Uses) PrepareBackupCodes(
+        bool deleted, string[]? source, BackupCodeUse?[]? uses)
+    {
+        if (deleted) return ([], []);
+        var codes = BackupCodeList.Normalize(source);
+        // A dropped blank or duplicate could shift a status onto the wrong code.
+        if (uses is { Length: > 0 } && codes.Length != source?.Length)
+            throw new InvalidDataException("Die Verwendung der Backup-Codes ist nicht eindeutig zugeordnet.");
+        return (codes, BackupCodeList.ValidateUsage(codes, uses));
+    }
+
+    private static DateTimeOffset? ValidateListRevision(DateTimeOffset? revision)
+    {
+        if (revision == DateTimeOffset.MinValue)
+            throw new InvalidDataException("Der Änderungszeitpunkt der Backup-Codes ist ungültig.");
+        return revision;
+    }
+
+    private static DateTimeOffset? ValidateUsageBase(DateTimeOffset? revision, DateTimeOffset modifiedAt)
+    {
+        if (revision == DateTimeOffset.MinValue || revision > modifiedAt)
+            throw new InvalidDataException("Der ursprüngliche Änderungszeitpunkt des Passwort-Eintrags ist ungültig.");
+        return revision;
     }
 }

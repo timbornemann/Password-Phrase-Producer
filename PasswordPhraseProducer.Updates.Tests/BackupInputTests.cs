@@ -49,7 +49,10 @@ public sealed class BackupInputTests
         var linked = EncryptSnapshot(password, """{"schemaVersion":4,"entries":{"items":[{"authenticatorEntryId":"a6e90282-4c1c-4c34-8606-d448220330b6"}]}}""");
         BackupInput.VerifyDecryptable(linked, password, passwordVault: true);
         Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(linked, password));
-        var unknown = EncryptSnapshot(password, """{"schemaVersion":5,"entries":{"items":[]}}""");
+        var tracked = EncryptSnapshot(password, """{"schemaVersion":5,"entries":{"items":[{"backupCodesReplacedAt":"2026-01-01T10:00:00Z"}]}}""");
+        BackupInput.VerifyDecryptable(tracked, password, passwordVault: true);
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(tracked, password));
+        var unknown = EncryptSnapshot(password, """{"schemaVersion":6,"entries":{"items":[]}}""");
         Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(unknown, password, passwordVault: true));
     }
 

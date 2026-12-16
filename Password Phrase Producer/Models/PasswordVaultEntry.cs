@@ -15,6 +15,10 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     private string _pendingPassword = string.Empty;
     private string _previousPassword = string.Empty;
     private string[] _backupCodes = [];
+    private BackupCodeUse?[] _backupCodeUses = [];
+    private DateTimeOffset? _backupCodesReplacedAt;
+    private DateTimeOffset? _backupCodesModifiedAt;
+    private DateTimeOffset? _backupCodeUsageBaseModifiedAt;
     private Guid? _authenticatorEntryId;
     private string _category = string.Empty;
     private string _url = string.Empty;
@@ -66,7 +70,102 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     public string[] BackupCodes
     {
         get => _backupCodes;
-        set => SetProperty(ref _backupCodes, value ?? []);
+        set
+        {
+            value ??= [];
+            if (_backupCodeUses.Length > 0 && !_backupCodes.SequenceEqual(value, StringComparer.Ordinal))
+            {
+                var previous = BackupCodeList.ValidateUsage(_backupCodes, _backupCodeUses);
+                var remapped = new BackupCodeUse?[value.Length];
+                for (int i = 0; i < value.Length; i++)
+                {
+                    int oldIndex = Array.IndexOf(_backupCodes, value[i]);
+                    if (oldIndex >= 0 && previous.Length > 0) remapped[i] = previous[oldIndex];
+                }
+                BackupCodeUses = BackupCodeList.ValidateUsage(value, remapped);
+            }
+            SetProperty(ref _backupCodes, value);
+        }
+    }
+
+    public BackupCodeUse?[] BackupCodeUses
+    {
+        get => _backupCodeUses;
+        set => SetProperty(ref _backupCodeUses, value ?? []);
+    }
+
+    public DateTimeOffset? BackupCodesReplacedAt
+    {
+        get => _backupCodesReplacedAt;
+        set => SetProperty(ref _backupCodesReplacedAt, value);
+    }
+
+    public DateTimeOffset? BackupCodesModifiedAt
+    {
+        get => _backupCodesModifiedAt;
+        set => SetProperty(ref _backupCodesModifiedAt, value);
+    }
+
+    // Keep the content revision separate while only the use of a code changes.
+    // An offline mark must not undo a password change on another device.
+    public DateTimeOffset? BackupCodeUsageBaseModifiedAt
+    {
+        get => _backupCodeUsageBaseModifiedAt;
+        set => SetProperty(ref _backupCodeUsageBaseModifiedAt, value);
+    }
+
+    [JsonIgnore]
+    public int AvailableBackupCodeCount => BackupCodes.Length - BackupCodeUses.Count(use => use?.UsedAt != null);
+
+    [JsonIgnore]
+    public bool HasLowBackupCodes => BackupCodes.Length > 0 && AvailableBackupCodeCount < 3;
+
+    public DateTimeOffset? GetBackupCodeUsedAt(int index)
+        => (uint)index < (uint)BackupCodeUses.Length ? BackupCodeUses[index]?.UsedAt : null;
+
+    internal void CopyBackupCodesFrom(PasswordVaultEntry source)
+    {
+        if (ReferenceEquals(this, source)) return;
+        BackupCodeUses = [];
+        BackupCodes = [.. source.BackupCodes];
+        BackupCodeUses = [.. source.BackupCodeUses];
+        BackupCodesReplacedAt = source.BackupCodesReplacedAt;
+        BackupCodesModifiedAt = source.BackupCodesModifiedAt;
+    }
+
+    public void SetBackupCodes(string[] codes, bool replaceAll)
+    {
+        var normalized = BackupCodeList.Normalize(codes);
+        if (replaceAll)
+        {
+            if (normalized.Length == 0)
+                throw new InvalidDataException("Gib mindestens einen neuen Backup-Code ein.");
+            BackupCodesReplacedAt = VaultMergeService.NextRevision(BackupCodesModifiedAt ?? BackupCodesReplacedAt ?? default);
+            BackupCodesModifiedAt = null;
+            BackupCodeUses = [];
+        }
+        else if ((BackupCodesReplacedAt.HasValue || BackupCodesModifiedAt.HasValue || BackupCodeUses.Length > 0) &&
+                 !BackupCodes.SequenceEqual(normalized, StringComparer.Ordinal))
+        {
+            // A newer edit to unrelated fields may still refer to the previous list.
+            BackupCodesModifiedAt = VaultMergeService.NextRevision(BackupCodesModifiedAt ?? BackupCodesReplacedAt ?? default);
+        }
+        BackupCodes = normalized;
+    }
+
+    internal void SetBackupCodeUsed(int index, bool used)
+    {
+        if ((uint)index >= (uint)BackupCodes.Length || (GetBackupCodeUsedAt(index) is not null) == used)
+            throw new VaultEntryConflictException();
+
+        var usage = BackupCodeList.ValidateUsage(BackupCodes, BackupCodeUses);
+        if (usage.Length == 0) usage = new BackupCodeUse?[BackupCodes.Length];
+        var now = DateTimeOffset.Now;
+        var revision = usage[index] is { } previous && previous.ChangedAt >= now
+            ? VaultMergeService.NextRevision(previous.ChangedAt) : now.ToUniversalTime();
+        usage[index] = new BackupCodeUse(revision, used ? now : null);
+        BackupCodeUses = usage;
+        BackupCodeUsageBaseModifiedAt ??= ModifiedAt;
     }
 
     public Guid? AuthenticatorEntryId
@@ -148,7 +247,11 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
             Password = Password,
             PendingPassword = PendingPassword,
             PreviousPassword = PreviousPassword,
-            BackupCodes = [.. BackupCodes],
+            BackupCodes = IsDeleted ? [] : [.. BackupCodes],
+            BackupCodeUses = IsDeleted ? [] : [.. BackupCodeUses],
+            BackupCodesReplacedAt = IsDeleted ? null : BackupCodesReplacedAt,
+            BackupCodesModifiedAt = IsDeleted ? null : BackupCodesModifiedAt,
+            BackupCodeUsageBaseModifiedAt = IsDeleted ? null : BackupCodeUsageBaseModifiedAt,
             AuthenticatorEntryId = IsDeleted ? null : AuthenticatorEntryId,
             Category = Category,
             Url = Url,
@@ -177,6 +280,11 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
         else if (propertyName == nameof(ModifiedAt))
         {
             OnPropertyChanged(nameof(LocalModifiedAt));
+        }
+        else if (propertyName is nameof(BackupCodes) or nameof(BackupCodeUses))
+        {
+            OnPropertyChanged(nameof(AvailableBackupCodeCount));
+            OnPropertyChanged(nameof(HasLowBackupCodes));
         }
 
         if (propertyName is nameof(ModifiedAt) or nameof(PasswordChangedAt) or nameof(Password) or nameof(IsDeleted))

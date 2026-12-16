@@ -13,8 +13,13 @@ internal static class PasswordVaultSnapshotCodec
         foreach (var entry in entries)
         {
             if (entry.IsDeleted) continue;
-            if (entry.AuthenticatorEntryId is Guid id && id != Guid.Empty) return 4;
-            if (entry.BackupCodes is { Length: > 0 }) version = 3;
+            // Undo and replacement revisions matter even if all current codes appear unused.
+            if (entry.BackupCodesReplacedAt.HasValue || entry.BackupCodesModifiedAt.HasValue ||
+                entry.BackupCodeUsageBaseModifiedAt.HasValue ||
+                entry.BackupCodeUses?.Any(use => use is not null) == true)
+                return 5;
+            if (entry.AuthenticatorEntryId is Guid id && id != Guid.Empty) version = 4;
+            else if (version < 3 && entry.BackupCodes is { Length: > 0 }) version = 3;
         }
         return version;
     }
@@ -35,7 +40,7 @@ internal static class PasswordVaultSnapshotCodec
             throw new InvalidDataException("Der Passwort-Tresor enthält keinen gültigen Snapshot.");
         if (root.TryGetProperty("schemaVersion", out var version))
         {
-            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (2 or 3 or 4))
+            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (2 or 3 or 4 or 5))
                 throw new InvalidDataException("Dieser Passwort-Tresor benötigt eine neuere App-Version.");
             if (entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
                 throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");

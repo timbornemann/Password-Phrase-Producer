@@ -642,7 +642,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header is null || header.Version is not (1 or 2 or 3 or 4) || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header is null || header.Version is not (1 or 2 or 3 or 4 or 5) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }
@@ -703,6 +703,7 @@ public class SynchronizationService : ISynchronizationService
         1 or 2 => default,
         3 => "PPP-Sync-v3"u8,
         4 => "PPP-Sync-v4"u8,
+        5 => "PPP-Sync-v5"u8,
         _ => throw new InvalidDataException("Unbekannte Sync-Version.")
     };
 

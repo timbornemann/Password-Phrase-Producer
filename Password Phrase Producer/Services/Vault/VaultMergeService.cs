@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Password_Phrase_Producer.Models;
 
 namespace Password_Phrase_Producer.Services.Vault;
 
@@ -54,6 +55,71 @@ public class VaultMergeService
             current is IDeletable { IsDeleted: false } && incoming is IDeletable { IsDeleted: true };
     }
 
+    private static T MergeRevisions<T>(T current, T incoming, Func<T, DateTimeOffset> timestamp)
+    {
+        if (current is not PasswordVaultEntry local || incoming is not PasswordVaultEntry remote)
+            return PreferIncoming(current, incoming, timestamp) ? incoming : current;
+
+        // A usage-only revision may be newer than an independent password edit or deletion.
+        var localContent = local.BackupCodeUsageBaseModifiedAt ?? timestamp(current);
+        var remoteContent = remote.BackupCodeUsageBaseModifiedAt ?? timestamp(incoming);
+        bool takeRemote = remoteContent != localContent ? remoteContent > localContent
+            : local.IsDeleted != remote.IsDeleted ? remote.IsDeleted : timestamp(incoming) > timestamp(current);
+        var winner = takeRemote ? remote : local;
+        var other = takeRemote ? local : remote;
+        if (winner.IsDeleted || other.IsDeleted) return takeRemote ? incoming : current;
+
+        var merged = MergeBackupCodes(winner, other);
+        return (T)(object)merged;
+    }
+
+    private static PasswordVaultEntry MergeBackupCodes(PasswordVaultEntry winner, PasswordVaultEntry other)
+    {
+        // A replacement retires the whole old list, even if a provider reuses a value.
+        var differentLists = winner.BackupCodesReplacedAt != other.BackupCodesReplacedAt;
+        var useOtherList = differentLists
+            ? Nullable.Compare(other.BackupCodesReplacedAt, winner.BackupCodesReplacedAt) > 0
+            : Nullable.Compare(other.BackupCodesModifiedAt, winner.BackupCodesModifiedAt) > 0;
+        var list = useOtherList ? other : winner;
+        var source = useOtherList ? winner : other;
+        PasswordVaultEntry? merged = null;
+        if (useOtherList)
+        {
+            merged = winner.Clone();
+            merged.CopyBackupCodesFrom(list);
+        }
+
+        if (!differentLists && source.BackupCodeUses.Length > 0)
+        {
+            // Codes can move after a removal. Match opaque values only inside this entry.
+            for (int i = 0; i < list.BackupCodes.Length; i++)
+            {
+                var index = Array.IndexOf(source.BackupCodes, list.BackupCodes[i]);
+                if (index < 0 || source.BackupCodeUses[index] is not { } candidate) continue;
+                var current = list.BackupCodeUses.Length == 0 ? null : list.BackupCodeUses[i];
+                if (current is not null && (candidate.ChangedAt < current.ChangedAt ||
+                    candidate.ChangedAt == current.ChangedAt && (current.UsedAt.HasValue || !candidate.UsedAt.HasValue)))
+                    continue;
+
+                merged ??= winner.Clone();
+                if (merged.BackupCodeUses.Length == 0) merged.BackupCodeUses = new BackupCodeUse?[list.BackupCodes.Length];
+                merged.BackupCodeUses[i] = candidate;
+            }
+        }
+
+        if (merged is null) return winner;
+        // Make a distinct, deterministic revision for a combined result. Replaying
+        // either input then leaves this revision untouched.
+        var latest = winner.ModifiedAt > other.ModifiedAt ? winner.ModifiedAt : other.ModifiedAt;
+        if (latest == DateTimeOffset.MaxValue)
+            throw new InvalidDataException("Der Änderungszeitpunkt des Eintrags ist ungültig.");
+        merged.BackupCodeUsageBaseModifiedAt ??= winner.ModifiedAt;
+        if (!string.IsNullOrEmpty(winner.Password))
+            merged.PasswordChangedAt = PasswordAgePolicy.LastKnownChange(winner);
+        merged.ModifiedAt = latest.ToUniversalTime().AddTicks(1);
+        return merged;
+    }
+
     /// <summary>
     /// Merges incoming entries with existing entries based on ID and modification timestamp.
     /// </summary>
@@ -76,9 +142,9 @@ public class VaultMergeService
     {
         var result = new MergeResult<T>();
         existing = (existing ?? Array.Empty<T>()).GroupBy(idSelector)
-            .Select(group => group.Aggregate((best, next) => PreferIncoming(best, next, timestampSelector) ? next : best)).ToList();
+            .Select(group => group.Aggregate((best, next) => MergeRevisions(best, next, timestampSelector))).ToList();
         incoming = (incoming ?? Array.Empty<T>()).GroupBy(idSelector)
-            .Select(group => group.Aggregate((best, next) => PreferIncoming(best, next, timestampSelector) ? next : best)).ToList();
+            .Select(group => group.Aggregate((best, next) => MergeRevisions(best, next, timestampSelector))).ToList();
         
         // Handle null or empty inputs defensively
         if (existing is null || existing.Count == 0)
@@ -117,16 +183,10 @@ public class VaultMergeService
 
             if (existingDict.TryGetValue(id, out var existingEntry))
             {
-                if (PreferIncoming(existingEntry, incomingEntry, timestampSelector))
-                {
-                    result.MergedEntries.Add(incomingEntry);
-                    result.UpdatedCount++;
-                }
-                else
-                {
-                    result.MergedEntries.Add(existingEntry);
-                    result.UnchangedCount++;
-                }
+                var merged = MergeRevisions(existingEntry, incomingEntry, timestampSelector);
+                result.MergedEntries.Add(merged);
+                if (EqualityComparer<T>.Default.Equals(merged, existingEntry)) result.UnchangedCount++;
+                else result.UpdatedCount++;
             }
             else
             {
