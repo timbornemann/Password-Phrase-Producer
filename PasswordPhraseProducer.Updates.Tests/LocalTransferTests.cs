@@ -108,10 +108,12 @@ public sealed class LocalTransferTests
             approvals++;
             return Task.FromResult(true);
         });
+        var progress = new ReceiveProgress();
         var wrongSession = sender.Ticket with { SessionId = Guid.NewGuid() };
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongSession));
+        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongSession, progress: progress));
         var wrongWords = sender.Ticket with { Phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase() };
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongWords));
+        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongWords, progress: progress));
+        Assert.Empty(progress.Stages);
         Assert.Equal(0, approvals);
         var received = await LocalTransferProtocol.ReceiveAsync(sender.Ticket);
         await sender.Completion;
@@ -175,6 +177,34 @@ public sealed class LocalTransferTests
     }
 
     [Fact]
+    public async Task ReceiverReportsWaitingWhileTheSenderDecidesAndReceivingOnlyAfterApproval()
+    {
+        var address = LocalTransferAddresses.Find().First();
+        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
+        var expected = CreateEmptyBackup(phrase);
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var sender = LocalTransferProtocol.StartSend(address, phrase, expected.ToArray(), () =>
+        {
+            shown.SetResult();
+            return approval.Task;
+        });
+        var progress = new ReceiveProgress();
+        var receive = LocalTransferProtocol.ReceiveAsync(sender.Ticket, progress: progress);
+        try
+        {
+            await Task.WhenAll(shown.Task, progress.Waiting.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(receive.IsCompleted);
+            Assert.Equal(LocalReceiveStage.WaitingForApproval, Assert.Single(progress.Stages));
+            approval.SetResult(true);
+            Assert.Equal(expected, await receive.WaitAsync(TimeSpan.FromSeconds(10)));
+            await sender.Completion;
+            Assert.Equal(new[] { LocalReceiveStage.WaitingForApproval, LocalReceiveStage.Receiving }, progress.Stages);
+        }
+        finally { approval.TrySetResult(false); }
+    }
+
+    [Fact]
     public async Task SenderApprovalIsRequiredBeforeBackupIsSent()
     {
         var address = LocalTransferAddresses.Find().FirstOrDefault();
@@ -186,7 +216,9 @@ public sealed class LocalTransferTests
             approvals++;
             return Task.FromResult(false);
         });
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(sender.Ticket));
+        var progress = new ReceiveProgress();
+        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(sender.Ticket, progress: progress));
+        Assert.Equal(LocalReceiveStage.WaitingForApproval, Assert.Single(progress.Stages));
         Assert.Equal(1, approvals);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.Completion);
     }
@@ -282,6 +314,18 @@ public sealed class LocalTransferTests
         Assert.Contains(merged.MergedEntries, entry => entry.Label == "local only");
         Assert.Equal(3, new Password_Phrase_Producer.Services.Vault.VaultMergeService()
             .MergeEntries(Array.Empty<PasswordVaultEntry>(), incoming).MergedEntries.Count);
+    }
+
+    private sealed class ReceiveProgress : IProgress<LocalReceiveStage>
+    {
+        public List<LocalReceiveStage> Stages { get; } = [];
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Report(LocalReceiveStage stage)
+        {
+            Stages.Add(stage);
+            if (stage == LocalReceiveStage.WaitingForApproval) Waiting.TrySetResult();
+        }
     }
 
     private static async Task RunFakeServerAsync(TcpListener listener, string phrase, Guid sessionId, string fault)

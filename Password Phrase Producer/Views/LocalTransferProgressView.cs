@@ -1,4 +1,5 @@
 using Microsoft.Maui.Controls;
+using Microsoft.Maui.Controls.Shapes;
 using Microsoft.Maui.Devices;
 using Microsoft.Maui.Graphics;
 using Password_Phrase_Producer.Services.LocalTransfer;
@@ -24,6 +25,24 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
         WidthRequest = 44, HeightRequest = 44
     };
     private readonly Label _message = new() { FontSize = 14, TextColor = SecondaryText };
+    private readonly Border _senderNotice = new()
+    {
+        AutomationId = "LocalTransferSenderNotice", IsVisible = false,
+        BackgroundColor = Color.FromArgb("#1C2A34"), Stroke = new SolidColorBrush(Primary),
+        StrokeShape = new RoundRectangle { CornerRadius = 6 }, Padding = 16,
+        Content = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                new Label { Text = "Jetzt am Sender bestätigen", TextColor = Colors.White,
+                    FontAttributes = FontAttributes.Bold, FontSize = 18 },
+                new Label { Text = "Wechsle zum sendenden Gerät und tippe dort auf „Freigeben“. " +
+                    "Der Empfang startet danach automatisch.", TextColor = Color.FromArgb("#DDE2E6"),
+                    FontSize = 15, LineBreakMode = LineBreakMode.WordWrap }
+            }
+        }
+    };
     private readonly Label _error = new() { FontSize = 13, TextColor = Color.FromArgb("#E88B91") };
     private readonly Entry _password = PasswordField("LocalTransferPassword");
     private readonly Entry _confirmation = PasswordField("LocalTransferConfirmation");
@@ -90,7 +109,7 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
         };
         var body = new ScrollView
         {
-            Content = new VerticalStackLayout { Spacing = 16, Children = { _spinner, _message, _form } }
+            Content = new VerticalStackLayout { Spacing = 16, Children = { _senderNotice, _spinner, _message, _form } }
         };
         var layout = new Grid
         {
@@ -110,10 +129,17 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
 
     public void ShowBusy(string message, bool canCancel = true)
     {
+        _senderNotice.IsVisible = false;
         _message.Text = message;
         _message.HorizontalTextAlignment = TextAlignment.Center;
         _spinner.IsVisible = _spinner.IsRunning = true;
         _cancel.IsEnabled = canCancel;
+    }
+
+    internal void ShowWaitingForSender()
+    {
+        ShowBusy("Warte auf Freigabe …");
+        _senderNotice.IsVisible = true;
     }
 
     public void ShowStep(string vaultName, int step, int total)

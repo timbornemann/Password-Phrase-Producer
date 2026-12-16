@@ -9,7 +9,12 @@ namespace Password_Phrase_Producer.Views.Dialogs;
 /// <summary>
 /// A standardized success popup with consistent design system styling.
 /// </summary>
-public sealed class SuccessPopup : Popup
+public sealed class SuccessPopup(string title, string message, string okText = "OK")
+    : MessagePopup(title, message, okText)
+{
+}
+
+public class MessagePopup : Popup
 {
     // Design System Colors
     private static readonly Color BackgroundCard = Color.FromArgb("#171C21");
@@ -17,7 +22,7 @@ public sealed class SuccessPopup : Popup
     private static readonly Color TextPrimary = Colors.White;
     private static readonly Color TextTertiary = Color.FromArgb("#9EAAB5");
 
-    public SuccessPopup(string title, string message, string okText = "OK")
+    public MessagePopup(string title, string message, string okText = "OK")
     {
         Color = Color.FromRgba(0, 0, 0, 0.65);
         CanBeDismissedByTappingOutsideOfPopup = false;

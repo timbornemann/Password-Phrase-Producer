@@ -1,11 +1,13 @@
 using Camera.MAUI;
 using Camera.MAUI.ZXingHelper;
+using CommunityToolkit.Maui.Views;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Password_Phrase_Producer.Services.LocalTransfer;
 using Password_Phrase_Producer.Services.Qr;
 using Password_Phrase_Producer.Views.Controls;
+using Password_Phrase_Producer.Views.Dialogs;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -33,6 +35,24 @@ internal abstract class LocalTransferPage : ContentPage
 
     internal CancellationToken Token { get; }
     internal LocalTransferProgressView Progress { get; }
+
+    internal async Task<object?> ShowTransferPopupAsync(Popup popup, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return null;
+        var result = this.ShowPopupAsync(popup);
+        try
+        {
+            var choice = await result.WaitAsync(token);
+            return token.IsCancellationRequested ? null : choice;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // End the dialog as well as the wait when the app locks or the session expires.
+            if (!result.IsCompleted && popup.Handler is not null)
+                await popup.CloseAsync(null);
+            return null;
+        }
+    }
 
     internal void BeginImport()
     {
@@ -68,6 +88,7 @@ internal sealed class LocalSendPage : LocalTransferPage
     private readonly Label _status = new() { FontSize = 13, TextColor = Color.FromArgb("#9EAAB5") };
     private readonly GraphicsView _qr = new() { HeightRequest = 250, WidthRequest = 250,
         BackgroundColor = Colors.White, HorizontalOptions = LayoutOptions.Center };
+    private bool _declined;
 
     internal LocalSendPage(CancellationTokenSource activity) : base(true, activity)
     {
@@ -78,14 +99,16 @@ internal sealed class LocalSendPage : LocalTransferPage
     internal async Task SendAsync(IPAddress address, string phrase, byte[] backup)
     {
         Progress.ShowBusy("Starte verschlüsselte Übertragung …");
+        using var approval = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var approvalToken = approval.Token;
         await using var session = await Task.Run(() =>
-            LocalTransferProtocol.StartSend(address, phrase, backup, ApproveAsync, Token), Token);
+            LocalTransferProtocol.StartSend(address, phrase, backup, () => ApproveAsync(approvalToken), Token), Token);
         Token.ThrowIfCancellationRequested();
         _endpoint.Text = $"{session.Ticket.Address}:{session.Ticket.Port}";
         _code.Text = phrase;
         var matrix = new QRCodeWriter().encode(session.Ticket.ToQrText(), ZXing.BarcodeFormat.QR_CODE, 0, 0);
         _qr.Drawable = new TransferQrDrawable(matrix);
-        _status.Text = "Warte auf das empfangende Gerät …";
+        _status.Text = "Verbinde das andere Gerät. Bestätige die Anfrage anschließend hier mit „Freigeben“.";
         var close = new Button { Text = "Schließen", BackgroundColor = Color.FromArgb("#20272E"),
             TextColor = Colors.White, CornerRadius = 4 };
         close.Clicked += (_, _) => Cancel();
@@ -121,21 +144,32 @@ internal sealed class LocalSendPage : LocalTransferPage
             await session.Completion;
             _status.Text = "Verschlüsselte Sicherung übertragen.";
         }
+        catch (OperationCanceledException) when (_declined)
+        {
+            // The protocol sends the rejection to the receiver before closing the session.
+            Cancel();
+            throw;
+        }
         finally
         {
+            approval.Cancel();
             _qr.Drawable = null;
             _qr.Invalidate();
             _code.Text = _endpoint.Text = _countdown.Text = string.Empty;
         }
     }
 
-    private Task<bool> ApproveAsync() => MainThread.InvokeOnMainThreadAsync(async () =>
+    private Task<bool> ApproveAsync(CancellationToken token) => MainThread.InvokeOnMainThreadAsync(async () =>
     {
-        Token.ThrowIfCancellationRequested();
-        var approved = await DisplayAlert("Transfer freigeben",
-            "Ein Gerät mit dem Sitzungscode möchte die Tresore empfangen.", "Senden", "Ablehnen");
-        if (approved) _status.Text = "Sende verschlüsselte Sicherung …";
-        return approved;
+        if (token.IsCancellationRequested) return false;
+        var popup = new ConfirmationPopup("Transfer freigeben?",
+            "Ein Gerät mit deinem Sitzungscode möchte die verschlüsselte Sicherung empfangen. " +
+            "Gib sie nur frei, wenn du den Empfang gerade selbst gestartet hast.", "Freigeben", "Ablehnen");
+        var choice = await ShowTransferPopupAsync(popup, token);
+        if (token.IsCancellationRequested) return false;
+        _declined = choice is not true;
+        if (!_declined) _status.Text = "Sende verschlüsselte Sicherung …";
+        return !_declined;
     });
 
     private sealed class TransferQrDrawable(BitMatrix matrix) : IDrawable
@@ -308,9 +342,11 @@ internal sealed class LocalReceivePage : LocalTransferPage
             _connection.IsVisible = false;
             Progress.IsVisible = true;
             Progress.ShowBusy("Verbinde verschlüsselt …");
-            var status = new Progress<string>(message =>
+            var status = new Progress<LocalReceiveStage>(stage =>
             {
-                if (!_result.Task.IsCompleted && _busy) Progress.ShowBusy(message);
+                if (_result.Task.IsCompleted || !_busy || Token.IsCancellationRequested) return;
+                if (stage == LocalReceiveStage.WaitingForApproval) Progress.ShowWaitingForSender();
+                else Progress.ShowBusy("Empfange verschlüsselte Sicherung …");
             });
             var bytes = await LocalTransferProtocol.ReceiveAsync(ticket, Token, status);
             _phrase.Text = string.Empty;

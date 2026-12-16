@@ -10,6 +10,12 @@ using Password_Phrase_Producer.Services.Storage;
 
 namespace Password_Phrase_Producer.Services.LocalTransfer;
 
+internal enum LocalReceiveStage
+{
+    WaitingForApproval,
+    Receiving
+}
+
 internal static class LocalTransferProtocol
 {
     // SslStream uses TargetHost as the SNI host on Android. It must be a valid DNS
@@ -65,7 +71,7 @@ internal static class LocalTransferProtocol
     }
 
     internal static async Task<byte[]> ReceiveAsync(LocalTransferTicket ticket,
-        CancellationToken cancellationToken = default, IProgress<string>? progress = null)
+        CancellationToken cancellationToken = default, IProgress<LocalReceiveStage>? progress = null)
     {
         if (!LocalTransferAddresses.IsPrivate(ticket.Address))
             throw new InvalidDataException("Nur private LAN-Adressen sind erlaubt.");
@@ -130,7 +136,7 @@ internal static class LocalTransferProtocol
             await tls.WriteAsync(clientProof, timeout.Token).ConfigureAwait(false);
             await tls.FlushAsync(timeout.Token).ConfigureAwait(false);
 
-            progress?.Report("Warte auf die Freigabe am sendenden Gerät …");
+            progress?.Report(LocalReceiveStage.WaitingForApproval);
             var response = new byte[1];
             await tls.ReadExactlyAsync(response, timeout.Token).ConfigureAwait(false);
             if (response[0] != 1)
@@ -138,7 +144,7 @@ internal static class LocalTransferProtocol
                     ? "Der Sender hat die Übertragung abgelehnt."
                     : "Die Anmeldung am Sender ist fehlgeschlagen.");
 
-            progress?.Report("Empfange verschlüsselte Sicherung …");
+            progress?.Report(LocalReceiveStage.Receiving);
             var lengthBytes = new byte[4];
             await tls.ReadExactlyAsync(lengthBytes, timeout.Token).ConfigureAwait(false);
             var length = BinaryPrimitives.ReadInt32BigEndian(lengthBytes);

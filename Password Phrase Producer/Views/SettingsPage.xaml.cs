@@ -754,7 +754,9 @@ public partial class SettingsPage : ContentPage
                 var message = ex is System.Net.Sockets.SocketException
                     ? "Lokaler Port konnte nicht geöffnet werden. Firewall prüfen."
                     : ex.Message;
-                await (page ?? (Page)this).DisplayAlert("Lokaler Transfer", message, "OK");
+                var popup = new MessagePopup("Transfer nicht abgeschlossen", message, "Schließen");
+                if (page is null) await this.ShowPopupAsync(popup);
+                else await page.ShowTransferPopupAsync(popup, activity.Token);
             }
         }
         finally
@@ -782,10 +784,14 @@ public partial class SettingsPage : ContentPage
         if (addresses.Count == 0)
             throw new InvalidOperationException("Keine private LAN-Adresse gefunden. Verbinde beide Geräte mit demselben Netzwerk.");
         token.ThrowIfCancellationRequested();
-        var selection = addresses.Count == 1 ? addresses[0].ToString() :
-            await page.DisplayActionSheet("LAN-Adresse wählen", "Abbrechen", null,
-                addresses.Select(ip => ip.ToString()).ToArray()).WaitAsync(token);
-        if (!System.Net.IPAddress.TryParse(selection, out var address)) return;
+        var address = addresses[0];
+        if (addresses.Count > 1)
+        {
+            var options = addresses.Select(ip => new ActionSheetPopupOption(ip.ToString(), ip.ToString()));
+            var popup = new ActionSheetPopup("LAN-Adresse wählen", options, cancelText: "Abbrechen");
+            if (await page.ShowTransferPopupAsync(popup, token) is not string selection) return;
+            address = addresses.First(ip => ip.ToString() == selection);
+        }
 
         byte[]? backup = null;
         try
@@ -801,8 +807,8 @@ public partial class SettingsPage : ContentPage
             token.ThrowIfCancellationRequested();
             await page.SendAsync(address, phrase, backup);
             token.ThrowIfCancellationRequested();
-            await page.DisplayAlert("Übertragung abgeschlossen",
-                "Die verschlüsselte Sicherung wurde gesendet. Schließe den Import auf dem anderen Gerät ab.", "OK");
+            await page.ShowTransferPopupAsync(new SuccessPopup("Sicherung gesendet",
+                "Schließe den Import auf dem empfangenden Gerät ab.", "Fertig"), token);
         }
         finally
         {
@@ -820,15 +826,18 @@ public partial class SettingsPage : ContentPage
             page.Progress.ShowBusy("Prüfe empfangene Sicherung …");
             var contents = await Task.Run(() => LocalBackupVerifier.Verify(received.Bytes, received.Phrase), token);
             token.ThrowIfCancellationRequested();
-            if (!await page.DisplayAlert("Tresore empfangen",
-                    $"Enthalten: {contents.Description}. Mit lokalen Daten zusammenführen?",
-                    "Weiter", "Abbrechen").WaitAsync(token)) return;
+            var overview = new ConfirmationPopup("Sicherung empfangen",
+                $"{contents.Description}\n\nMit „Weiter“ bereitest du den Import vor. " +
+                "Du bestätigst die Zusammenführung im letzten Schritt.", "Weiter", "Abbrechen");
+            if (await page.ShowTransferPopupAsync(overview, token) is not true) return;
 
             using var vaults = GetTransferVaults();
             await vaults.PrepareAsync(contents, page.Progress, token);
             page.Progress.ShowBusy("Warte auf Bestätigung …");
-            if (!await page.DisplayAlert("Import bestätigen", "Tresore jetzt zusammenführen?",
-                    "Importieren", "Abbrechen").WaitAsync(token)) return;
+            var merge = new ConfirmationPopup("Tresore zusammenführen?",
+                $"{contents.Description}\n\nMit „Importieren“ führst du die empfangenen Einträge " +
+                "mit deinen lokalen Daten zusammen.", "Importieren", "Abbrechen");
+            if (await page.ShowTransferPopupAsync(merge, token) is not true) return;
 
             token.ThrowIfCancellationRequested();
             page.BeginImport();
@@ -846,7 +855,8 @@ public partial class SettingsPage : ContentPage
             CryptographicOperations.ZeroMemory(received.Bytes);
         }
         token.ThrowIfCancellationRequested();
-        await page.DisplayAlert("Lokaler Transfer", "Tresore wurden zusammengeführt.", "OK");
+        await page.ShowTransferPopupAsync(new SuccessPopup("Import abgeschlossen",
+            "Die Tresore wurden zusammengeführt.", "Fertig"), token);
     }
 
     private async Task ImportDataVaultEncryptedAsync()
