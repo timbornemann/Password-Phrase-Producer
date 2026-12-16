@@ -39,8 +39,10 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     public async Task<byte[]> EncryptAsync(byte[] data, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var cipher = GetCipher(Javax.Crypto.CipherMode.EncryptMode);
         var outcome = await AuthenticateInternalAsync("Biometrie einrichten", cipher, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         
         if (outcome is not null || cipher is null)
         {
@@ -75,17 +77,9 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     public async Task<byte[]> DecryptAsync(byte[] data, CancellationToken cancellationToken = default)
     {
-        // Extract IV (12 bytes for GCM, but we used AES default which is likely CBC/PKCS7 with 16 bytes IV Block Size for AES)
-        // Actually we need to check the BlockSize from the Cipher.
-        // For simplicity and robustness, we assume AES/CBC/PKCS7Padding which has 16 bytes IV.
-        // However, let's just use the IV size from the Cipher instance if possible, or fixed size.
-        // We will use AES/CBC/PKCS7Padding.
-        
-        // Wait, we need to create the cipher first to know what it expects? 
-        // No, we need to init the cipher with the IV from the data.
-        
+        cancellationToken.ThrowIfCancellationRequested();
         const int ivLength = 16; // AES block size
-        if (data.Length < ivLength)
+        if (data.Length <= ivLength || data.Length % ivLength != 0)
         {
             throw new ArgumentException("Invalid data length.");
         }
@@ -98,6 +92,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
         var cipher = GetCipher(Javax.Crypto.CipherMode.DecryptMode, iv);
         var outcome = await AuthenticateInternalAsync("Tresor entsperren", cipher, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (outcome is not null || cipher is null)
         {
@@ -119,7 +114,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
     private async Task<BiometricAuthOutcome?> AuthenticateInternalAsync(string reason, Javax.Crypto.Cipher? cipher, CancellationToken cancellationToken)
     {
-         if (string.IsNullOrWhiteSpace(reason))
+        if (cancellationToken.IsCancellationRequested) return BiometricAuthOutcome.Cancelled;
+        if (string.IsNullOrWhiteSpace(reason))
         {
             reason = "Authentifizierung erforderlich";
         }
@@ -138,6 +134,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         var callback = new AndroidBiometricAuthCallback();
         await Microsoft.Maui.ApplicationModel.MainThread.InvokeOnMainThreadAsync(() =>
         {
+            if (cancellationToken.IsCancellationRequested) return;
             try 
             {
                 var executor = AndroidX.Core.Content.ContextCompat.GetMainExecutor(fragmentActivity);
@@ -333,6 +330,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var result = await global::Windows.Security.Credentials.UI.UserConsentVerifier.RequestVerificationAsync(reason);
+            cancellationToken.ThrowIfCancellationRequested();
             return result switch
             {
                 global::Windows.Security.Credentials.UI.UserConsentVerificationResult.Verified => null,
@@ -354,58 +352,21 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         if (outcome is not null)
             throw new BiometricAuthenticationException(outcome.Value, "Windows Hello wurde abgebrochen oder ist fehlgeschlagen.");
         EnsureKeyExists(createIfMissing: true);
-        
-        // 2. Use AesCng with Named Key
-        using var aes = new System.Security.Cryptography.AesCng(WindowsKeyName, System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider);
-        aes.KeySize = 256;
-        aes.Mode = System.Security.Cryptography.CipherMode.CBC; 
-        aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
-        
-        // Generate IV
-        aes.GenerateIV();
-        var iv = aes.IV;
-        
-        // Encrypt
-        using var encryptor = aes.CreateEncryptor();
-        var cipherText = encryptor.TransformFinalBlock(data, 0, data.Length);
-        
-        // Combine IV + Cipher
-        var result = new byte[iv.Length + cipherText.Length];
-        Buffer.BlockCopy(iv, 0, result, 0, iv.Length);
-        Buffer.BlockCopy(cipherText, 0, result, iv.Length, cipherText.Length);
-        
-        return result;
+        cancellationToken.ThrowIfCancellationRequested();
+        return WindowsBiometricCipher.Encrypt(WindowsKeyName, data);
     }
 
     public async Task<byte[]> DecryptAsync(byte[] data, CancellationToken cancellationToken = default)
     {
-        const int ivLength = 16; // AES IV default
-        if (data.Length < ivLength) throw new ArgumentException("Invalid data length");
-        
-        // Extract IV
-        var iv = new byte[ivLength];
-        Buffer.BlockCopy(data, 0, iv, 0, ivLength);
-        
-        var cipherText = new byte[data.Length - ivLength];
-        Buffer.BlockCopy(data, ivLength, cipherText, 0, cipherText.Length);
-        
+        WindowsBiometricCipher.ValidateCiphertext(data);
         var outcome = await RequestWindowsVerificationAsync("Tresor entsperren", cancellationToken).ConfigureAwait(false);
         if (outcome is not null)
             throw new BiometricAuthenticationException(outcome.Value, "Windows Hello wurde abgebrochen oder ist fehlgeschlagen.");
         EnsureKeyExists(createIfMissing: false);
-        
-        using var aes = new System.Security.Cryptography.AesCng(WindowsKeyName, System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider);
-        aes.KeySize = 256;
-        aes.Mode = System.Security.Cryptography.CipherMode.CBC;
-        aes.Padding = System.Security.Cryptography.PaddingMode.PKCS7;
-        aes.IV = iv;
-        
-        try 
+        cancellationToken.ThrowIfCancellationRequested();
+        try
         {
-            // Decrypt
-            using var decryptor = aes.CreateDecryptor();
-            // This line specifically should trigger the Windows Hello Prompt because the handle usage requires consent.
-            return decryptor.TransformFinalBlock(cipherText, 0, cipherText.Length);
+            return WindowsBiometricCipher.Decrypt(WindowsKeyName, data);
         }
         catch (System.Security.Cryptography.CryptographicException ex)
         {
@@ -443,7 +404,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
                 null)
         };
         
-        using var key = System.Security.Cryptography.CngKey.Create(new System.Security.Cryptography.CngAlgorithm("AES"), WindowsKeyName, keyCreationParams);
+        using var key = WindowsBiometricCipher.CreateKey(WindowsKeyName, keyCreationParams);
     }
 
 #else
