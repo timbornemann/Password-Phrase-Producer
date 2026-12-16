@@ -39,6 +39,24 @@ public sealed class OtpScanCollector
 
     public IReadOnlyList<OtpAccount> PendingAccounts => _batchParts.Values.SelectMany(a => a).ToList();
 
+    // Whitespace can be part of a label, a grouped Base32 secret or a form-decoded
+    // migration payload. Split only where another OTP link starts or the line ends.
+    internal static IReadOnlyList<string> ClipboardLinks(string text)
+    {
+        var matches = System.Text.RegularExpressions.Regex.Matches(text, @"(?<!\S)otpauth(?:-migration)?://",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (matches.Count == 0) return [text.Trim()];
+        var links = new List<string>(matches.Count);
+        for (var i = 0; i < matches.Count; i++)
+        {
+            var start = matches[i].Index;
+            var end = i + 1 < matches.Count ? matches[i + 1].Index : text.Length;
+            var lineEnd = text.IndexOfAny(['\r', '\n'], start, end - start);
+            links.Add(text[start..(lineEnd < 0 ? end : lineEnd)].TrimEnd());
+        }
+        return links;
+    }
+
     public OtpScanResult Add(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -76,10 +94,15 @@ public sealed class OtpScanCollector
             _batchId = batch.BatchId;
         }
 
-        BatchSize = Math.Max(BatchSize, batch.BatchSize);
-
+        if (BatchSize != 0 && BatchSize != batch.BatchSize)
+        {
+            Wipe(batch.Accounts);
+            return new OtpScanResult(OtpScanStatus.Invalid, Array.Empty<OtpAccount>());
+        }
+        BatchSize = batch.BatchSize;
         if (!_batchParts.TryAdd(batch.BatchIndex, batch.Accounts))
         {
+            Wipe(batch.Accounts);
             return new OtpScanResult(OtpScanStatus.AlreadyScanned, PendingAccounts);
         }
 
@@ -102,8 +125,13 @@ public sealed class OtpScanCollector
 
     public void Discard()
     {
-        foreach (var account in _batchParts.Values.SelectMany(part => part))
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(account.Secret);
+        Wipe(_batchParts.Values.SelectMany(part => part));
         Reset();
+    }
+
+    private static void Wipe(IEnumerable<OtpAccount> accounts)
+    {
+        foreach (var account in accounts)
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(account.Secret);
     }
 }

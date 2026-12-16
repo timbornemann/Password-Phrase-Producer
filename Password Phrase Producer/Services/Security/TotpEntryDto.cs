@@ -34,7 +34,18 @@ public class TotpEntryDto
     }
 
     public TotpEntry ToModel()
+        => ToModel(allowIncompleteLocalEntry: false);
+
+    internal TotpEntry ToModel(bool allowIncompleteLocalEntry)
     {
+        // A broken account in an older local store must remain accessible for deletion.
+        // Never merge such records from a backup or sync over working credentials.
+        var knownAlgorithm = Enum.TryParse<TotpAlgorithm>(Algorithm, ignoreCase: true, out var algorithm)
+                             && Enum.IsDefined(algorithm);
+        if (!allowIncompleteLocalEntry && !IsDeleted &&
+            (Secret is not { Length: > 0 } || !knownAlgorithm || Digits is < 6 or > 10 || Period is < 1 or > 3600))
+            throw new InvalidDataException("Ein Authenticator-Eintrag hat kein gültiges Secret oder ungültige OTP-Einstellungen.");
+
         return new TotpEntry
         {
             Id = Id,
@@ -42,7 +53,7 @@ public class TotpEntryDto
             AccountName = AccountName ?? string.Empty,
             Category = Category ?? string.Empty,
             Secret = Secret is { Length: > 0 } ? Secret : null,
-            Algorithm = Enum.TryParse<TotpAlgorithm>(Algorithm, out var alg) ? alg : TotpAlgorithm.Sha1,
+            Algorithm = knownAlgorithm ? algorithm : TotpAlgorithm.Sha1,
             Digits = Digits,
             Period = Period,
             ModifiedAt = ModifiedAt,

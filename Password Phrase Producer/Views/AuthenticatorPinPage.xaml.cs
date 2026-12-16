@@ -29,6 +29,7 @@ public partial class AuthenticatorPinPage : ContentPage
         if (OperatingSystem.IsWindows())
         {
             BiometricSetupLabel.Text = "Windows Hello (PIN oder Biometrie) für den Authenticator aktivieren";
+            BiometricUnlockButton.Text = "Windows Hello";
         }
         
         // Initial state (will be updated in OnAppearing)
@@ -43,8 +44,19 @@ public partial class AuthenticatorPinPage : ContentPage
         try
         {
             _isSetupMode = !await _encryptionService.HasPasswordAsync();
-            var canUseBiometrics = await _biometricService.IsAvailableAsync();
-            var hasBiometricKey = !_isSetupMode && await _encryptionService.HasBiometricKeyAsync();
+            var canUseBiometrics = false;
+            var hasBiometricKey = false;
+            try
+            {
+                canUseBiometrics = await _biometricService.IsAvailableAsync();
+                hasBiometricKey = canUseBiometrics && !_isSetupMode && await _encryptionService.HasBiometricKeyAsync();
+            }
+            catch (Exception ex)
+            {
+                // The optional biometric provider must not block password entry.
+                canUseBiometrics = false;
+                System.Diagnostics.Debug.WriteLine($"[Authenticator] Biometrie nicht verfügbar: {ex.GetType().Name}");
+            }
             if (!_isPageActive) return;
             BiometricSetupRow.IsVisible = canUseBiometrics && !hasBiometricKey;
             BiometricUnlockButton.IsVisible = canUseBiometrics && hasBiometricKey;

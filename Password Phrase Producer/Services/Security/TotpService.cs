@@ -116,15 +116,8 @@ public class TotpService
         }, cancellationToken);
 
     public Task DeleteEntryAsync(Guid entryId, CancellationToken cancellationToken = default)
-        => SaveEntryChangeAsync(entries =>
-        {
-            var entry = entries.FirstOrDefault(e => e.Id == entryId);
-            if (entry is null) return false;
-
-            entry.IsDeleted = true;
-            entry.ModifiedAt = DateTimeOffset.UtcNow;
-            return true;
-        }, cancellationToken);
+        => SaveEntryChangeAsync(entries => entries.FirstOrDefault(e => e.Id == entryId)?.MarkDeleted() == true,
+            cancellationToken);
 
     private async Task SaveEntryChangeAsync(Func<List<TotpEntry>, bool> mutate, CancellationToken cancellationToken)
     {
@@ -294,8 +287,9 @@ public class TotpService
             };
 
             var totp = new Totp(entry.Secret, step: entry.Period, mode: mode, totpSize: entry.Digits);
-            var code = totp.ComputeTotp();
-            var remaining = totp.RemainingSeconds();
+            var now = DateTime.UtcNow;
+            var code = totp.ComputeTotp(now);
+            var remaining = totp.RemainingSeconds(now);
 
             return new TotpCode(code, remaining, entry.Period);
         }
@@ -333,7 +327,7 @@ public class TotpService
                 var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(decryptedBytes, _jsonOptions);
                 if (snapshot?.Entries is null)
                     throw new InvalidDataException("Die Authenticator-Datei enthält keine Einträge-Liste.");
-                return snapshot.Entries.Select(e => e.ToModel()).ToList();
+                return snapshot.Entries.Select(e => e.ToModel(allowIncompleteLocalEntry: true)).ToList();
             }
             catch (Exception ex)
             {
@@ -503,11 +497,6 @@ public class TotpService
                 // 3. Klardaten in Tresor einfügen
                 var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(plainBytes, _jsonOptions)
                               ?? throw new InvalidOperationException("Ungültiges Snapshot-Format.");
-
-                if (snapshot.Entries is null)
-                {
-                    return;
-                }
 
                 var entries = snapshot.Entries.Select(e => e.ToModel()).ToList();
 

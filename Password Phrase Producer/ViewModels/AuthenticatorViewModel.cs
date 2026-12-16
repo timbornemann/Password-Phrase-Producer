@@ -366,10 +366,21 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
     private async void CopyCodeAsync(TotpViewModelItem? item)
     {
         if (item == null || !_isActive || !_totpService.IsUnlocked) return;
-        
-        // Remove spaces for clipboard
-        var cleanCode = item.Code.Replace(" ", "");
-        await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(cleanCode);
+
+        // The last UI tick can be in the previous TOTP interval.
+        var current = _totpService.GenerateCode(item.Entry);
+        if (current is null) return;
+        try
+        {
+            await SensitiveClipboard.CopyAsync(current.Code);
+        }
+        catch (Exception)
+        {
+            if (_isActive && _totpService.IsUnlocked && GetCurrentPage() is { } page)
+                await page.DisplayAlert("Fehler", "Der Code konnte nicht kopiert werden.", "OK");
+            return;
+        }
+        if (!_isActive || !_totpService.IsUnlocked || item.Entry.Secret is null) return;
 
         // Visual feedback for copy button + toast (match Vault behavior)
         var token = item.NextCopyFeedbackToken();

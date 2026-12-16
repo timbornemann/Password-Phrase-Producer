@@ -1,12 +1,47 @@
 using System.Text.Json;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security;
+using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
 namespace PasswordPhraseProducer.Updates.Tests;
 
 public class TotpEntryDtoTests
 {
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"Entries":null}""")]
+    [InlineData("""{"Entries":[null]}""")]
+    public void MissingOrIncompleteSnapshotIsNotAnEmptyStore(string json)
+    {
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<TotpSnapshotDto>(json));
+        Assert.Empty(JsonSerializer.Deserialize<TotpSnapshotDto>("""{"Entries":[]}""")!.Entries);
+    }
+
+    [Fact]
+    public void BrokenActiveAccountCannotOverwriteAWorkingOneButCanStillBeDeletedLocally()
+    {
+        var account = new TotpEntryDto { Id = Guid.NewGuid(), AccountName = "legacy" };
+        Assert.Throws<InvalidDataException>(() => account.ToModel());
+        var local = account.ToModel(allowIncompleteLocalEntry: true);
+        Assert.True(local.MarkDeleted());
+        var tombstone = TotpEntryDto.FromModel(local).ToModel();
+        Assert.Equal(account.Id, tombstone.Id);
+        Assert.True(tombstone.IsDeleted);
+        Assert.Null(tombstone.Secret);
+    }
+
+    [Theory]
+    [InlineData("unknown", 6, 30)]
+    [InlineData("99", 6, 30)]
+    [InlineData("Sha1", 0, 30)]
+    [InlineData("Sha256", 6, 0)]
+    public void DoesNotGuessMalformedImportedOtpParameters(string algorithm, int digits, int period)
+    {
+        var account = new TotpEntryDto { Secret = [1], Algorithm = algorithm, Digits = digits, Period = period };
+        Assert.Throws<InvalidDataException>(() => account.ToModel());
+    }
+
     [Fact]
     public void LegacyBase64SecretRemainsWireCompatibleWithoutASecretStringProperty()
     {
@@ -69,5 +104,20 @@ public class TotpEntryDtoTests
         Assert.Throws<InvalidOperationException>(() => entry.UpdateMetadata("Bank", "user", "Büro"));
         Assert.True(entry.IsDeleted);
         Assert.Equal(revision, entry.ModifiedAt);
+    }
+
+    [Fact]
+    public void DeletionBeatsASyncedCopyFromAFasterClockInBothMergeDirections()
+    {
+        var remote = new TotpEntry { ModifiedAt = DateTimeOffset.UtcNow.AddDays(1), Secret = [1, 2, 3] };
+        var local = TotpEntryDto.FromModel(remote).ToModel();
+        Assert.True(local.MarkDeleted());
+        var revision = local.ModifiedAt;
+        Assert.True(revision > remote.ModifiedAt);
+        Assert.False(local.MarkDeleted());
+        Assert.Equal(revision, local.ModifiedAt);
+        var merge = new VaultMergeService();
+        Assert.True(Assert.Single(merge.MergeEntries<TotpEntry>([remote], [local]).MergedEntries).IsDeleted);
+        Assert.True(Assert.Single(merge.MergeEntries<TotpEntry>([local], [remote]).MergedEntries).IsDeleted);
     }
 }

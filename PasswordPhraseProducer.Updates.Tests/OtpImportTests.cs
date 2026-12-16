@@ -9,6 +9,32 @@ namespace PasswordPhraseProducer.Updates.Tests;
 
 public class OtpAuthUriParserTests
 {
+    [Theory]
+    [InlineData("A")]
+    [InlineData("ABB")]
+    [InlineData("AAAAAA")]
+    [InlineData("JBSWY3DPEHPK3PXPA")]
+    [InlineData("JB=SWY3DP")]
+    [InlineData(" -- = ")]
+    public void NeitherManualNorUriInputSilentlyDropsIncompleteBase32Symbols(string input)
+    {
+        Assert.False(Base32.TryDecode(input, out var secret));
+        Assert.Empty(secret);
+        Assert.Null(OtpAuthUriParser.TryParse($"otpauth://totp/Test?secret={input}"));
+    }
+
+    [Theory]
+    [InlineData("my======", "f")]
+    [InlineData("MZ XQ", "fo")]
+    [InlineData("MZX-W6===", "foo")]
+    [InlineData("MZXW6YQ=", "foob")]
+    [InlineData("MZXW6YTB", "fooba")]
+    public void AcceptsPaddedAndUnpaddedBase32(string input, string expected)
+    {
+        Assert.True(Base32.TryDecode(input, out var secret));
+        Assert.Equal(Encoding.ASCII.GetBytes(expected), secret);
+    }
+
     [Fact]
     public void ParsesLabelIssuerAndParameters()
     {
@@ -73,6 +99,25 @@ public class OtpAuthUriParserTests
 
 public class GoogleAuthenticatorMigrationParserTests
 {
+    [Theory]
+    [InlineData(5, 1, 2)]
+    [InlineData(1, 3, 2)]
+    [InlineData(1, 1, 3)]
+    public void DoesNotGuessUnknownTokenParameters(int algorithm, int digits, int type)
+    {
+        var item = new MigrationTestData.Account([1, 2], "login", "issuer", algorithm, digits, type);
+        Assert.False(GoogleAuthenticatorMigrationParser.TryParse(MigrationTestData.CreateUri([item]), out _));
+    }
+
+    [Fact]
+    public void RejectsEmptyExportOrIncompleteAccountInsteadOfSilentlyDroppingIt()
+    {
+        var incomplete = new MigrationTestData.Account([], "login", "issuer");
+        Assert.False(GoogleAuthenticatorMigrationParser.TryParse(MigrationTestData.CreateUri([]), out _));
+        Assert.False(GoogleAuthenticatorMigrationParser.TryParse(
+            MigrationTestData.CreateUri([MigrationTestData.Simple("valid"), incomplete]), out _));
+    }
+
     [Fact]
     public void ParsesAllAccountsOfAnExport()
     {
@@ -155,6 +200,34 @@ public class GoogleAuthenticatorMigrationParserTests
 
 public class OtpScanCollectorTests
 {
+    [Fact]
+    public void ClipboardDoesNotTruncateGroupedSecretsOrLabels()
+    {
+        const string first = "otpauth://totp/ACME Co:alice?secret=JBSWY3DP EHPK3PXP";
+        const string second = "OTPAUTH://totp/Other:bob?secret=MZXW6YTB";
+        var third = MigrationTestData.CreateUri([MigrationTestData.Simple("third")]);
+        var links = OtpScanCollector.ClipboardLinks($"   {first}   {second}\r\n{third}");
+        Assert.Equal([first, second, third], links);
+        var account = Assert.Single(new OtpScanCollector().Add(links[0]).Accounts);
+        Assert.Equal("ACME Co", account.Issuer);
+        Assert.Equal(10, account.Secret.Length);
+    }
+
+    [Fact]
+    public void InconsistentBatchSizeDoesNotCorruptPendingExport()
+    {
+        var collector = new OtpScanCollector();
+        var first = MigrationTestData.CreateUri([MigrationTestData.Simple("a")], 2, 0);
+        var bad = MigrationTestData.CreateUri([MigrationTestData.Simple("b")], 3, 1);
+        var last = MigrationTestData.CreateUri([MigrationTestData.Simple("c")], 2, 1);
+        Assert.Equal(OtpScanStatus.BatchPartial, collector.Add(first).Status);
+        Assert.Equal(OtpScanStatus.Invalid, collector.Add(bad).Status);
+        Assert.Equal(2, collector.BatchSize);
+        var result = collector.Add(last);
+        Assert.Equal(OtpScanStatus.Complete, result.Status);
+        Assert.Equal(["a", "c"], result.Accounts.Select(account => account.AccountName));
+    }
+
     [Fact]
     public void SingleOtpAuthCodeIsCompleteImmediately()
     {

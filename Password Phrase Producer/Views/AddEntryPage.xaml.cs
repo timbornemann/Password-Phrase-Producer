@@ -216,18 +216,20 @@ public partial class AddEntryPage : ContentPage
             return;
         }
 
-        var secretStr = NormalizeBase32Secret(secretInput);
-
-        if (string.IsNullOrEmpty(secretStr))
+        if (string.IsNullOrEmpty(secretInput))
         {
             await DisplayAlert("Fehler", "Bitte Secret eingeben.", "OK");
             return;
         }
 
-        byte[]? secretBytes = null;
+        if (!Base32.TryDecode(secretInput, out var secretBytes))
+        {
+            await DisplayAlert("Fehler", "Ungültiges Secret. Prüfe, ob der Base32-Schlüssel vollständig ist und nur A–Z und 2–7 enthält.", "OK");
+            return;
+        }
+
         try
         {
-            secretBytes = OtpNet.Base32Encoding.ToBytes(secretStr);
             var entry = new TotpEntry
             {
                 Issuer = issuer,
@@ -238,18 +240,9 @@ public partial class AddEntryPage : ContentPage
 
             await SaveAsync(() => _totpService.AddOrUpdateEntryAsync(entry));
         }
-        catch (System.FormatException)
-        {
-            await DisplayAlert("Fehler", "Ungültiges Secret Format (Base32). Erlaubt sind A–Z und 2–7. Leerzeichen/Bindestriche sind ok.", "OK");
-        }
-        catch
-        {
-            await DisplayAlert("Fehler", "Ungültiges Secret Format (Base32).", "OK");
-        }
         finally
         {
-            if (secretBytes is not null)
-                CryptographicOperations.ZeroMemory(secretBytes);
+            CryptographicOperations.ZeroMemory(secretBytes);
         }
     }
 
@@ -274,23 +267,6 @@ public partial class AddEntryPage : ContentPage
             _saving = false;
             if (!_closing && _totpService.IsUnlocked) Content.IsEnabled = true;
         }
-    }
-
-    private static string NormalizeBase32Secret(string? input)
-    {
-        if (string.IsNullOrWhiteSpace(input))
-        {
-            return string.Empty;
-        }
-
-        // Many providers group secrets with spaces/dashes or contain non-breaking spaces/newlines.
-        // Normalize by removing all whitespace, hyphens and padding '='.
-        var cleaned = new string(input
-            .Trim()
-            .Where(c => !char.IsWhiteSpace(c) && c != '-' && c != '=')
-            .ToArray());
-
-        return cleaned.ToUpperInvariant();
     }
 
     // ------------------------------------------------------------------ Camera --
@@ -664,19 +640,15 @@ public partial class AddEntryPage : ContentPage
             return;
         }
 
-        // The clipboard may contain several links, e.g. one per line.
-        var links = text
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Where(t => OtpAuthUriParser.IsOtpAuthUri(t) || GoogleAuthenticatorMigrationParser.IsMigrationUri(t))
-            .ToList();
-
-        var imported = await HandleScannedTextsAsync(links.Count > 0 ? links : new List<string> { text.Trim() }, fromCamera: false);
+        var imported = await HandleScannedTextsAsync(OtpScanCollector.ClipboardLinks(text), fromCamera: false);
         if (imported)
         {
             // The clipboard contains secrets in plain text, do not leave them behind.
             try
             {
-                await Clipboard.Default.SetTextAsync(null);
+                // Saving and sync can take time. Do not remove anything copied meanwhile.
+                if (Clipboard.Default.HasText && string.Equals(await Clipboard.Default.GetTextAsync(), text, StringComparison.Ordinal))
+                    await Clipboard.Default.SetTextAsync(null);
             }
             catch
             {
@@ -688,25 +660,27 @@ public partial class AddEntryPage : ContentPage
     // ------------------------------------------------------ Scan processing --
 
     /// <summary>
-    /// Processes decoded QR contents. Returns <c>true</c> when accounts were imported.
+    /// Returns true only for a complete import, so the caller keeps partial clipboard data.
     /// </summary>
     private async Task<bool> HandleScannedTextsAsync(IReadOnlyList<string> texts, bool fromCamera)
     {
-        if (_busy || _closing)
+        if (_busy || _closing || _editingId.HasValue || !_totpService.IsUnlocked)
         {
             return false;
         }
 
         _busy = true;
+        var completeAccounts = new List<OtpAccount>();
         try
         {
-            var completeAccounts = new List<OtpAccount>();
+            var invalid = false;
             OtpScanResult? feedback = null;
             string? feedbackText = null;
 
             foreach (var text in texts)
             {
                 var result = _collector.Add(text);
+                invalid |= result.Status is OtpScanStatus.Invalid or OtpScanStatus.NotOtp;
                 if (result.Status == OtpScanStatus.Complete)
                 {
                     completeAccounts.AddRange(result.Accounts);
@@ -720,7 +694,8 @@ public partial class AddEntryPage : ContentPage
 
             if (completeAccounts.Count > 0)
             {
-                return await ImportAsync(completeAccounts);
+                var complete = !invalid && !_collector.HasPendingBatch;
+                return await ImportAsync(completeAccounts) && complete;
             }
 
             if (feedback is not null)
@@ -732,6 +707,8 @@ public partial class AddEntryPage : ContentPage
         }
         finally
         {
+            foreach (var account in completeAccounts)
+                CryptographicOperations.ZeroMemory(account.Secret);
             _busy = false;
             if (_discardWhenIdle)
             {
@@ -880,14 +857,12 @@ public partial class AddEntryPage : ContentPage
         }
 
         _collector.Discard();
-        foreach (var account in accounts)
-            CryptographicOperations.ZeroMemory(account.Secret);
 
         if (result.Added.Count > 0)
         {
             await CloseAsync();
             await ToastService.ShowAsync(BuildImportSummary(result), result.Added.Count == 1 && result.Duplicates == 0 && result.Unsupported == 0 ? 2000 : 4000);
-            return true;
+            return result.Unsupported == 0;
         }
 
         var message = result.Unsupported > 0 && result.Duplicates == 0
@@ -919,7 +894,7 @@ public partial class AddEntryPage : ContentPage
 
         if (result.Unsupported > 0)
         {
-            parts.Add(result.Unsupported == 1 ? "1 Konto wird nicht unterstützt (HOTP)" : $"{result.Unsupported} Konten werden nicht unterstützt (HOTP)");
+            parts.Add(result.Unsupported == 1 ? "1 Konto wird nicht unterstützt (HOTP oder MD5)" : $"{result.Unsupported} Konten werden nicht unterstützt (HOTP oder MD5)");
         }
 
         return string.Join(" · ", parts);

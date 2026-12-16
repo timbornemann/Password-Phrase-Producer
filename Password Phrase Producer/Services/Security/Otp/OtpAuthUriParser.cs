@@ -54,13 +54,6 @@ public static class OtpAuthUriParser
 
         var query = QueryString.Parse(queryPart, plusIsSpace: true);
 
-        if (!query.TryGetValue("secret", out var secretText)
-            || !Base32.TryDecode(secretText, out var secret)
-            || secret.Length == 0)
-        {
-            return null;
-        }
-
         var label = QueryString.Unescape(labelPart, plusIsSpace: false).Trim();
         var issuer = string.Empty;
         var accountName = label;
@@ -129,6 +122,9 @@ public static class OtpAuthUriParser
             }
         }
 
+        if (!query.TryGetValue("secret", out var secretText) || !Base32.TryDecode(secretText, out var secret))
+            return null;
+
         return new OtpAccount
         {
             Issuer = issuer,
@@ -185,7 +181,7 @@ internal static class Base32
     private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
     /// <summary>
-    /// Decodes RFC 4648 Base32. Whitespace, hyphens and padding are ignored, lowercase is accepted.
+    /// Decodes Base32 with optional trailing padding, grouping separators and lowercase letters.
     /// </summary>
     public static bool TryDecode(string? input, out byte[] bytes)
     {
@@ -195,7 +191,25 @@ internal static class Base32
             return false;
         }
 
-        var output = new List<byte>(input.Length * 5 / 8);
+        var symbols = 0;
+        var padding = false;
+        foreach (var raw in input)
+        {
+            if (char.IsWhiteSpace(raw) || raw == '-') continue;
+            if (raw == '=')
+            {
+                padding = true;
+                continue;
+            }
+            if (padding || !Alphabet.Contains(char.ToUpperInvariant(raw))) return false;
+            symbols++;
+        }
+
+        // A final group of 1, 3 or 6 symbols cannot encode a whole number of bytes.
+        // Truncating it would ignore the last character and save a different secret.
+        if (symbols == 0 || symbols % 8 is 1 or 3 or 6) return false;
+        bytes = new byte[(int)((long)symbols * 5 / 8)];
+        var position = 0;
         var buffer = 0;
         var bitsLeft = 0;
 
@@ -207,22 +221,16 @@ internal static class Base32
             }
 
             var index = Alphabet.IndexOf(char.ToUpperInvariant(raw));
-            if (index < 0)
-            {
-                return false;
-            }
-
             buffer = (buffer << 5) | index;
             bitsLeft += 5;
             if (bitsLeft >= 8)
             {
                 bitsLeft -= 8;
-                output.Add((byte)(buffer >> bitsLeft));
+                bytes[position++] = (byte)(buffer >> bitsLeft);
                 buffer &= (1 << bitsLeft) - 1;
             }
         }
 
-        bytes = output.ToArray();
-        return bytes.Length > 0;
+        return true;
     }
 }

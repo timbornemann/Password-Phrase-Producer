@@ -38,11 +38,18 @@ public class TotpEntry : IIdentifiable, ITimestamped, IDeletable
         if (Issuer == issuer && AccountName == accountName && Category == category)
             return false;
 
+        ModifiedAt = VaultMergeService.NextRevision(ModifiedAt);
         Issuer = issuer;
         AccountName = accountName;
         Category = category;
-        var now = DateTimeOffset.UtcNow;
-        ModifiedAt = now > ModifiedAt ? now : ModifiedAt.AddTicks(1);
+        return true;
+    }
+
+    internal bool MarkDeleted()
+    {
+        if (IsDeleted) return false;
+        ModifiedAt = VaultMergeService.NextRevision(ModifiedAt);
+        IsDeleted = true;
         return true;
     }
 }

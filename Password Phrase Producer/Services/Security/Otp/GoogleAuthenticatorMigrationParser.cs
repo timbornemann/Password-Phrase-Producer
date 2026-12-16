@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Password_Phrase_Producer.Services.Security.Otp;
@@ -62,7 +63,9 @@ public static class GoogleAuthenticatorMigrationParser
             throw new FormatException("Der Export enthält keine Daten.");
         }
 
-        return ParsePayload(DecodeBase64(data));
+        var payload = DecodeBase64(data);
+        try { return ParsePayload(payload); }
+        finally { CryptographicOperations.ZeroMemory(payload); }
     }
 
     private static byte[] DecodeBase64(string data)
@@ -108,7 +111,7 @@ public static class GoogleAuthenticatorMigrationParser
 
     private static MigrationBatch ParsePayload(byte[] payload)
     {
-        var accounts = new List<OtpAccount>();
+        var parameters = new List<ReadOnlyMemory<byte>>();
         var version = 0;
         var batchSize = 1;
         var batchIndex = 0;
@@ -119,11 +122,7 @@ public static class GoogleAuthenticatorMigrationParser
             switch (field.Number)
             {
                 case 1 when field.WireType == ProtobufReader.LengthDelimited:
-                    var account = ParseOtpParameters(field.Bytes);
-                    if (account is not null)
-                    {
-                        accounts.Add(account);
-                    }
+                    parameters.Add(field.Bytes);
                     break;
                 case 2 when field.WireType == ProtobufReader.Varint:
                     version = (int)field.Varint;
@@ -153,6 +152,21 @@ public static class GoogleAuthenticatorMigrationParser
             throw new FormatException("Exportteil-Index liegt außerhalb des Exports.");
         }
 
+        if (parameters.Count == 0)
+            throw new FormatException("Der Export enthält keine Konten.");
+
+        var accounts = new List<OtpAccount>(parameters.Count);
+        try
+        {
+            foreach (var message in parameters)
+                accounts.Add(ParseOtpParameters(message));
+        }
+        catch
+        {
+            foreach (var account in accounts)
+                CryptographicOperations.ZeroMemory(account.Secret);
+            throw;
+        }
         return new MigrationBatch
         {
             Accounts = accounts,
@@ -163,9 +177,9 @@ public static class GoogleAuthenticatorMigrationParser
         };
     }
 
-    private static OtpAccount? ParseOtpParameters(ReadOnlyMemory<byte> message)
+    private static OtpAccount ParseOtpParameters(ReadOnlyMemory<byte> message)
     {
-        var secret = Array.Empty<byte>();
+        var secret = ReadOnlyMemory<byte>.Empty;
         var name = string.Empty;
         var issuer = string.Empty;
         ulong algorithm = 1;
@@ -178,7 +192,7 @@ public static class GoogleAuthenticatorMigrationParser
             switch (field.Number)
             {
                 case 1 when field.WireType == ProtobufReader.LengthDelimited:
-                    secret = field.Bytes.ToArray();
+                    secret = field.Bytes;
                     break;
                 case 2 when field.WireType == ProtobufReader.LengthDelimited:
                     name = Encoding.UTF8.GetString(field.Bytes.Span);
@@ -201,10 +215,12 @@ public static class GoogleAuthenticatorMigrationParser
             }
         }
 
-        if (secret.Length == 0)
-        {
-            return null;
-        }
+        if (secret.IsEmpty)
+            throw new FormatException("Im Export fehlt ein Secret.");
+        // Keep the legacy defaults for unspecified values (0), but never guess an
+        // unknown hash, code length or token type. That would generate wrong codes.
+        if (algorithm > 4 || digits > 2 || type > 2)
+            throw new FormatException("Unbekannte OTP-Einstellungen im Export.");
 
         // Google stores "Issuer:Account" in the name field when the original label contained it.
         if (!string.IsNullOrEmpty(issuer) && name.StartsWith(issuer + ":", StringComparison.Ordinal))
@@ -216,7 +232,7 @@ public static class GoogleAuthenticatorMigrationParser
         {
             Issuer = issuer,
             AccountName = name,
-            Secret = secret,
+            Secret = secret.ToArray(),
             Kind = type == 1 ? OtpKind.Hotp : OtpKind.Totp,
             Algorithm = algorithm switch
             {
@@ -253,6 +269,8 @@ internal static class ProtobufReader
         while (pos < span.Length)
         {
             var key = ReadVarint(span, ref pos);
+            if (key < 8 || key > uint.MaxValue)
+                throw new FormatException("Ungültige Protobuf-Feldnummer.");
             var number = (int)(key >> 3);
             var wireType = (int)(key & 7);
 
@@ -308,6 +326,8 @@ internal static class ProtobufReader
             }
 
             var b = span[pos++];
+            if (shift == 63 && b > 1)
+                throw new FormatException("Ungültiger Protobuf-Varint.");
             result |= (ulong)(b & 0x7F) << shift;
             if ((b & 0x80) == 0)
             {
