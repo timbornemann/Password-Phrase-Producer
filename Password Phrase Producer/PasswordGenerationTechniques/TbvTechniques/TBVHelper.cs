@@ -8,6 +8,11 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
 {
     internal class TBVHelper
     {
+        // Codes control both result size and the number of repeated shuffles.
+        // Check the work before starting the synchronous generator on the UI thread.
+        internal static bool CanGenerate(long resultLength, long shuffles = 0)
+            => resultLength is > 0 and <= 65_536 && resultLength * shuffles <= 8_000_000;
+
         private const string UsableNumbers = "123456789";
         private const string SpecialCharacters = "-!#$%&'()*+,./:;<=>?@[]^_`{|}~§°²³´€";
         private const string AllCharacters = "uK9@bR]fVQ2!M4A>€c)X0a^Häe=,1§DköU#YxgÄl²3B_q&Zs$8nO*C.6d~P%tL5{hS<p7³vÜz}?EÖw(yN°r/J[Fo´i`Iü|W'j+;m-G:T";

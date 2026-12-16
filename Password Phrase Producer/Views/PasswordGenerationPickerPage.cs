@@ -7,7 +7,7 @@ namespace Password_Phrase_Producer.Views;
 /// <summary>Uses the existing method views and returns a result without navigating away from the editor.</summary>
 public sealed class PasswordGenerationPickerPage : ContentPage
 {
-    private readonly TaskCompletionSource<string?> _result = new();
+    private readonly TaskCompletionSource<string?> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ContentView _body = new();
     private readonly Label _title = new() { Text = "Passwort erstellen", FontSize = 20, TextColor = Colors.White };
     private PasswordGeneratorHostView? _generator;
@@ -70,7 +70,7 @@ public sealed class PasswordGenerationPickerPage : ContentPage
                     _result.TrySetResult(password);
                     return Task.CompletedTask;
                 });
-                _body.Content = _generator;
+                _body.Content = new ScrollView { Content = _generator };
             };
             methods.Add(button);
         }

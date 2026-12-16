@@ -56,18 +56,6 @@ public partial class WordSubstitutionTechniqueUiPage : PasswordGeneratorContentV
     }
 
     private async void OnCopyClicked(object sender, EventArgs e)
-    {
-        if (!string.IsNullOrWhiteSpace(resultEntry?.Text))
-        {
-            // Visual feedback
-            if (sender is Button button)
-            {
-                await AnimateCopyButton(button);
-            }
-
-            await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(resultEntry!.Text);
-            await ToastService.ShowCopiedAsync("Passwort");
-        }
-    }
+        => await CopyGeneratedPasswordAsync(sender);
 }
 

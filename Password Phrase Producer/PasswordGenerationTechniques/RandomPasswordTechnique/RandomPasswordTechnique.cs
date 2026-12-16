@@ -5,6 +5,7 @@ namespace Password_Phrase_Producer.PasswordGenerationTechniques.RandomPasswordTe
 
 internal class RandomPasswordTechnique : IRandomPasswordTechnique
 {
+    internal const int MaximumLength = 65_536;
     private const string Lowercase = "abcdefghijklmnopqrstuvwxyz";
     private const string Uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     private const string Digits = "0123456789";
@@ -13,7 +14,7 @@ internal class RandomPasswordTechnique : IRandomPasswordTechnique
     internal static double MinimumEntropyBits(int length, bool includeUppercase, bool includeLowercase,
         bool includeDigits, bool includeSpecial)
     {
-        if (length <= 0) return 0;
+        if (length is <= 0 or > MaximumLength) return 0;
         var selected = new[]
         {
             includeLowercase ? Lowercase.Length : 0,
@@ -29,7 +30,7 @@ internal class RandomPasswordTechnique : IRandomPasswordTechnique
 
     public string GeneratePassword(int length, bool includeUppercase, bool includeLowercase, bool includeDigits, bool includeSpecial, string? seed = null)
     {
-        if (length <= 0)
+        if (length is <= 0 or > MaximumLength)
         {
             return string.Empty;
         }

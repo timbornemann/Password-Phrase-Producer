@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace Password_Phrase_Producer.Services.EntropyAnalyzer;
 
@@ -12,8 +13,7 @@ public sealed class PasswordEntropyAnalyzer : IPasswordEntropyAnalyzer
             return EntropyAnalysisResult.Empty;
         }
 
-        var normalizedPassword = password;
-        int length = normalizedPassword.Length;
+        int length = 0;
 
         int uppercase = 0;
         int lowercase = 0;
@@ -21,25 +21,26 @@ public sealed class PasswordEntropyAnalyzer : IPasswordEntropyAnalyzer
         int symbols = 0;
         int spaces = 0;
 
-        var uniqueCharacters = new HashSet<char>();
+        var uniqueCharacters = new HashSet<Rune>();
 
-        foreach (var c in normalizedPassword)
+        foreach (var c in password.EnumerateRunes())
         {
+            length++;
             uniqueCharacters.Add(c);
 
-            if (char.IsUpper(c))
+            if (Rune.IsUpper(c))
             {
                 uppercase++;
             }
-            else if (char.IsLower(c))
+            else if (Rune.IsLower(c))
             {
                 lowercase++;
             }
-            else if (char.IsDigit(c))
+            else if (Rune.IsDigit(c))
             {
                 digits++;
             }
-            else if (char.IsWhiteSpace(c))
+            else if (Rune.IsWhiteSpace(c))
             {
                 spaces++;
             }
@@ -49,8 +50,12 @@ public sealed class PasswordEntropyAnalyzer : IPasswordEntropyAnalyzer
             }
         }
 
-        int characterSetSize = CalculateCharacterSpace(uppercase, lowercase, digits, symbols, uniqueCharacters.Count);
-        int characterGroups = CountCharacterGroups(uppercase, lowercase, digits, symbols);
+        // The printable ASCII range has 32 punctuation marks and one separate space.
+        var groups = new[] { uppercase, lowercase, digits, symbols, spaces };
+        int characterSetSize = Math.Max(uniqueCharacters.Count,
+            (uppercase > 0 ? 26 : 0) + (lowercase > 0 ? 26 : 0) + (digits > 0 ? 10 : 0)
+            + (symbols > 0 ? 32 : 0) + (spaces > 0 ? 1 : 0));
+        int characterGroups = groups.Count(count => count > 0);
 
         // Appearance alone does not reveal how a password was generated. Deterministic
         // transformations can look random while having almost no unpredictable entropy.
@@ -62,7 +67,7 @@ public sealed class PasswordEntropyAnalyzer : IPasswordEntropyAnalyzer
         var breakdown = new CharacterBreakdown(uppercase, lowercase, digits, symbols, spaces);
 
         return new EntropyAnalysisResult(
-            normalizedPassword,
+            password,
             length,
             double.NaN,
             0,
@@ -71,66 +76,6 @@ public sealed class PasswordEntropyAnalyzer : IPasswordEntropyAnalyzer
             characterGroups,
             breakdown,
             suggestions);
-    }
-
-    private static int CalculateCharacterSpace(int uppercase, int lowercase, int digits, int symbols, int uniqueCharacterCount)
-    {
-        int space = 0;
-
-        if (uppercase > 0)
-        {
-            space += 26;
-        }
-
-        if (lowercase > 0)
-        {
-            space += 26;
-        }
-
-        if (digits > 0)
-        {
-            space += 10;
-        }
-
-        if (symbols > 0)
-        {
-            space += 33;
-        }
-
-        // Reward diversity of actual characters without double counting whitespace.
-        if (space == 0 && uniqueCharacterCount > 0)
-        {
-            space = uniqueCharacterCount;
-        }
-
-        return Math.Max(space, 1);
-    }
-
-    private static int CountCharacterGroups(int uppercase, int lowercase, int digits, int symbols)
-    {
-        int groups = 0;
-
-        if (uppercase > 0)
-        {
-            groups++;
-        }
-
-        if (lowercase > 0)
-        {
-            groups++;
-        }
-
-        if (digits > 0)
-        {
-            groups++;
-        }
-
-        if (symbols > 0)
-        {
-            groups++;
-        }
-
-        return groups;
     }
 
 }

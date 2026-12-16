@@ -225,6 +225,8 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
 
         public string GeneratePassword(string input, int multiplier, int subtractor, int adder)
         {
+            if (input.Length + 1L + 3L * Math.Max(0, multiplier) > buchstaben2.Length ||
+                (uint)(adder + 1) >= buchstaben2.Length) return string.Empty;
             char[] inputChars = input.ToCharArray();
             int[] transformedValues = new int[inputChars.Length];
             string encrypted = " ";
@@ -235,11 +237,16 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
                 transformedValues[i] *= multiplier;
                 transformedValues[i] -= subtractor;
                 transformedValues[i] += adder;
+                if ((uint)transformedValues[i] >= buchstaben2.Length) return string.Empty;
                 encrypted += this.buchstaben2[transformedValues[i]];
             }
 
             for (int i = 0; i < multiplier; i++)
             {
+                if ((uint)(multiplier + subtractor * i) >= buchstaben2.Length ||
+                    (uint)(adder * multiplier) >= buchstaben2.Length ||
+                    (uint)(subtractor * 4 + multiplier + 3) >= buchstaben2.Length)
+                    return string.Empty;
                 encrypted += this.buchstaben2[multiplier + subtractor * i];
                 encrypted += this.buchstaben2[adder * multiplier];
                 encrypted += this.buchstaben2[subtractor * 4 + multiplier + 3];

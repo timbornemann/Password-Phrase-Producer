@@ -52,6 +52,8 @@
                         Clicked="OnCopyClicked"
                         HorizontalOptions="End" />
             </Grid>
+            <Label x:Name="inputError" IsVisible="False"
+                   TextColor="{StaticResource BrandError}" FontSize="13" />
             <Button Text="TBV generieren"
                     Style="{StaticResource PrimaryActionButtonStyle}"
                     Clicked="OnCreateClicked" />

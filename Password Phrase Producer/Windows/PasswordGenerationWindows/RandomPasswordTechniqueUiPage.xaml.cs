@@ -22,7 +22,8 @@ public partial class RandomPasswordTechniqueUiPage : PasswordGeneratorContentVie
 
     private void OnCreateClicked(object sender, EventArgs e)
     {
-        if (int.TryParse(lengthEntry?.Text, out int length) && length > 0)
+        lengthError.IsVisible = false;
+        if (int.TryParse(lengthEntry?.Text, out int length) && length is > 0 and <= RandomPasswordTechnique.MaximumLength)
         {
             bool includeUppercase = uppercaseCheckBox?.IsChecked ?? true;
             bool includeLowercase = lowercaseCheckBox?.IsChecked ?? true;
@@ -62,6 +63,8 @@ public partial class RandomPasswordTechniqueUiPage : PasswordGeneratorContentVie
         }
         else
         {
+            lengthError.Text = $"Gib eine Länge von 1 bis {RandomPasswordTechnique.MaximumLength:N0} ein.";
+            lengthError.IsVisible = true;
             seedWarning.IsVisible = false;
             if (resultEntry is not null)
             {
@@ -74,18 +77,6 @@ public partial class RandomPasswordTechniqueUiPage : PasswordGeneratorContentVie
     }
 
     private async void OnCopyClicked(object sender, EventArgs e)
-    {
-        if (!string.IsNullOrWhiteSpace(resultEntry?.Text))
-        {
-            // Visual feedback
-            if (sender is Button button)
-            {
-                await AnimateCopyButton(button);
-            }
-
-            await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(resultEntry!.Text);
-            await ToastService.ShowCopiedAsync("Passwort");
-        }
-    }
+        => await CopyGeneratedPasswordAsync(sender);
 }
 

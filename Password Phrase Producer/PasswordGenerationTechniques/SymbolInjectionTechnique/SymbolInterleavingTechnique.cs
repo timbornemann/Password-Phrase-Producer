@@ -36,6 +36,11 @@ namespace Password_Phrase_Producer.PasswordGenerationTechniques.SymbolInjectionT
             {
                 char symbol = Symbols[random.Next(Symbols.Length)];
                 int insertIndex = random.Next(builder.Length + 1);
+                // Preserve the original draw for seeded passwords, but never split
+                // a UTF-16 surrogate pair into two unusable password characters.
+                if (insertIndex > 0 && insertIndex < builder.Length &&
+                    char.IsSurrogatePair(builder[insertIndex - 1], builder[insertIndex]))
+                    insertIndex++;
                 builder.Insert(insertIndex, symbol);
             }
 

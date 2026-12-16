@@ -23,58 +23,36 @@ public partial class TbvUiPage : PasswordGeneratorContentView
     private void OnCreateClicked(object sender, EventArgs e)
     {
         var password = passwordEntry?.Text;
-
-        if (string.IsNullOrWhiteSpace(password))
+        inputError.IsVisible = false;
+        if (string.IsNullOrWhiteSpace(password) ||
+            !int.TryParse(code1Entry?.Text, out var code1) ||
+            !int.TryParse(code2Entry?.Text, out var code2) ||
+            !int.TryParse(code3Entry?.Text, out var code3))
         {
-            resultEntry.Text = string.Empty;
-            UpdateGeneratedPassword(null);
+            ShowInputError("Gib eine Phrase und drei ganze Zahlen ein.");
             return;
         }
-
-        bool c1 = int.TryParse(code1Entry?.Text, out var code1);
-        bool c2 = int.TryParse(code2Entry?.Text, out var code2);
-        bool c3 = int.TryParse(code3Entry?.Text, out var code3);
-
-        if (c1 && c2 && c3)
+        var result = tbv.GeneratePassword(password, code1, code2, code3);
+        if (string.IsNullOrEmpty(result))
         {
-            string result = tbv.GeneratePassword(password, code1, code2, code3);
-            if (resultEntry is not null)
-            {
-                resultEntry.Text = result;
-            }
-
-            UpdateGeneratedPassword(result);
-
-            if (analysisPanel is not null)
-            {
-                var analysis = entropyAnalyzer.Analyze(result);
-                analysisPanel.Update(analysis);
-            }
+            ShowInputError(code2 == 0 ? "Verwende für Code 2 eine Zahl ungleich null."
+                : "Diese Kombination ist ungültig oder zu groß. Prüfe die Phrase und verwende kleinere Codes.");
+            return;
         }
-        else
-        {
-            if (resultEntry is not null)
-            {
-                resultEntry.Text = string.Empty;
-            }
+        resultEntry.Text = result;
+        UpdateGeneratedPassword(result);
+        analysisPanel.Update(entropyAnalyzer.Analyze(result));
+    }
 
-            analysisPanel?.Reset();
-            UpdateGeneratedPassword(null);
-        }
+    private void ShowInputError(string message)
+    {
+        inputError.Text = message;
+        inputError.IsVisible = true;
+        resultEntry.Text = string.Empty;
+        analysisPanel.Reset();
+        UpdateGeneratedPassword(null);
     }
 
     private async void OnCopyClicked(object sender, EventArgs e)
-    {
-        if (!string.IsNullOrWhiteSpace(resultEntry?.Text))
-        {
-            // Visual feedback
-            if (sender is Button button)
-            {
-                await AnimateCopyButton(button);
-            }
-
-            await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(resultEntry!.Text);
-            await ToastService.ShowCopiedAsync("Passwort");
-        }
-    }
+        => await CopyGeneratedPasswordAsync(sender);
 }

@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
+using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Views;
 
 namespace Password_Phrase_Producer.Windows.PasswordGenerationWindows;
@@ -60,6 +61,17 @@ public abstract class PasswordGeneratorContentView : ContentView, IPasswordResul
 
     public void ClearGeneratedPassword() => UpdateGeneratedPassword(null);
 
+    protected async Task CopyGeneratedPasswordAsync(object sender)
+    {
+        // Copy the same value that would go into the vault, before any animation
+        // or navigation can replace or clear the result field.
+        var password = LastGeneratedPassword;
+        if (password is null || !await SensitiveClipboard.TryCopyAsync(password)) return;
+        if (sender is Button button && button.Handler is not null)
+            await AnimateCopyButton(button);
+        if (Handler is not null) await ToastService.ShowCopiedAsync("Passwort");
+    }
+
     /// <summary>
     /// Animates a button to provide visual feedback when clicked.
     /// </summary>
@@ -83,6 +95,11 @@ public abstract class PasswordGeneratorContentView : ContentView, IPasswordResul
         });
 
         await Task.Delay(100);
+        if (button.Handler is null)
+        {
+            button.BackgroundColor = originalColor;
+            return;
+        }
 
         // Animate back to original color
         var animation2 = new Animation(

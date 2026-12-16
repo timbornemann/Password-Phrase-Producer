@@ -18,12 +18,18 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
         {
             if (Cancellation) return "";
 
+            var rounds = ((long)code1 + code2 + code3) / 3 + 1;
+            var tail = Math.Max(0L, ((long)code3 + code2) / 2 + userPassword.Length);
+            var extra = Math.Max(0L, code1 * rounds);
+            var length = userPassword.Length + Math.Max(0L, rounds) + tail + extra;
+            if (length > long.MaxValue / 2 ||
+                !TBVHelper.CanGenerate(2L * length, Math.Max(0L, rounds) + 2L * Math.Max(0, code3) + 3))
+                return string.Empty;
+
             string shuffledCharacters = helper.ShuffleString(allCharacters, code1, code2, code3);
             string[] shuffledCharactersArray = helper.ConvertStringToArray(shuffledCharacters);
             string tempPassword = userPassword;
-            int lengthMultiplier = ((code1 + code2 + code3) / 3) + 1;
-
-            for (int i = 1; i <= lengthMultiplier; i++)
+            for (int i = 1; i <= rounds; i++)
             {
                 if (Cancellation) return "";
 
@@ -41,22 +47,24 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
                 tempPassword = helper.ShuffleString(tempPassword, code2, code1, code3);
             }
 
-            for (int i = ((code3 + code2) / 2) + userPassword.Length; i > 0; i--)
+            var extended = new StringBuilder(tempPassword, (int)length);
+            for (int i = (int)tail; i > 0; i--)
             {
                 if (Cancellation) return "";
 
-                tempPassword += shuffledCharactersArray[helper.ValidateIndex(
-                    i + (((code1 + code3) + i) + ((code3 + code2) * i)), shuffledCharactersArray.Length - 1)];
+                extended.Append(shuffledCharactersArray[helper.ValidateIndex(
+                    i + (((code1 + code3) + i) + ((code3 + code2) * i)), shuffledCharactersArray.Length - 1)]);
             }
 
-            for (int i = 1; i < (code1 * lengthMultiplier + 1); i++)
+            for (int i = 1; i <= extra; i++)
             {
                 if (Cancellation) return "";
 
-                tempPassword += shuffledCharactersArray[helper.ValidateIndex(
-                    ((i + code3) + (i * code2) + (i * code1) * code1), shuffledCharactersArray.Length - 1)];
+                extended.Append(shuffledCharactersArray[helper.ValidateIndex(
+                    ((i + code3) + (i * code2) + (i * code1) * code1), shuffledCharactersArray.Length - 1)]);
             }
 
+            tempPassword = extended.ToString();
             for (int i = 0; i < code3; i++)
             {
                 if (Cancellation) return "";
@@ -69,18 +77,17 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
 
 
             reversedPassword = helper.ShuffleString(reversedPassword, code1, code3, code2);
-            char[] reversedPasswordChars = reversedPassword.ToCharArray();
-            string finalPassword = "";
+            var finalPassword = new StringBuilder(2 * tempPassword.Length);
 
             for (int i = 0; i < tempPassword.Length; i++)
             {
                 if (Cancellation) return "";
 
-                finalPassword += tempPassword[i];
-                finalPassword += reversedPasswordChars[i];
+                finalPassword.Append(tempPassword[i]);
+                finalPassword.Append(reversedPassword[i]);
             }
 
-            return finalPassword;
+            return finalPassword.ToString();
         }
 
     }

@@ -159,11 +159,13 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
 
         public string GeneratePassword(string plainTextPassword, int code1, int code2, int code3)
         {
-            if (IsCancelled) return "";
+            if (IsCancelled || code2 == 0 ||
+                !TBVHelper.CanGenerate(4L * (plainTextPassword.Length + 1L + 3L * Math.Max(0, code1))))
+                return string.Empty;
 
             char[] passwordChars = plainTextPassword.ToCharArray();
             int[] encodedNumbers = new int[passwordChars.Length];
-            string encryptedPassword = " ";
+            var encryptedPassword = new StringBuilder(" ");
 
             for (int i = 0; i < passwordChars.Length; i++)
             {
@@ -177,34 +179,31 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
                     encodedNumbers[i] = helper.ValidateIndex(encodedNumbers[i], 104);
                 }
 
-                encryptedPassword += allCharactersArray[helper.ValidateIndex(encodedNumbers[i], 104)];
+                encryptedPassword.Append(allCharactersArray[helper.ValidateIndex(encodedNumbers[i], 104)]);
             }
 
             for (int i = 0; i < code1; i++)
             {
                 if (IsCancelled) return "";
 
-                encryptedPassword += allCharactersArray[helper.ValidateIndex(code1 + code2 * code3 + code1 * i, 104)];
-                encryptedPassword += allCharactersArray[helper.ValidateIndex(code3 * i + (code1 + code1), 104)];
-                encryptedPassword += allCharactersArray[helper.ValidateIndex((code2 * i + code2) * 2 + i + (code1 - i + code3) - 3 + i, 104)];
+                encryptedPassword.Append(allCharactersArray[helper.ValidateIndex(code1 + code2 * code3 + code1 * i, 104)]);
+                encryptedPassword.Append(allCharactersArray[helper.ValidateIndex(code3 * i + (code1 + code1), 104)]);
+                encryptedPassword.Append(allCharactersArray[helper.ValidateIndex((code2 * i + code2) * 2 + i + (code1 - i + code3) - 3 + i, 104)]);
             }
 
-            string reversedPassword = new string(encryptedPassword.Reverse().ToArray());
-            char[] reversedChars = reversedPassword.ToCharArray();
-            char[] encryptedChars = encryptedPassword.ToCharArray();
-
-            string finalPassword = "";
-            for (int i = 0; i < encryptedPassword.Length; i++)
+            var encrypted = encryptedPassword.ToString();
+            var finalPassword = new StringBuilder(4 * encrypted.Length);
+            for (int i = 0; i < encrypted.Length; i++)
             {
                 if (IsCancelled) return "";
 
-                finalPassword += allCharactersArray[helper.ValidateIndex(code3 - 1, 104)];
-                finalPassword += encryptedChars[i];
-                finalPassword += allCharactersArray[helper.ValidateIndex(code1 + code2 + 4 * 3, 104)];
-                finalPassword += reversedChars[i];
+                finalPassword.Append(allCharactersArray[helper.ValidateIndex(code3 - 1, 104)]);
+                finalPassword.Append(encrypted[i]);
+                finalPassword.Append(allCharactersArray[helper.ValidateIndex(code1 + code2 + 4 * 3, 104)]);
+                finalPassword.Append(encrypted[encrypted.Length - 1 - i]);
             }
 
-            return finalPassword.Replace(" ", "");
+            return finalPassword.Replace(" ", "").ToString();
         }
     }
 }

@@ -18,12 +18,14 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
         {
             if (IsCancelled) return "";
 
+            var rounds = Math.Max(0L, ((long)code1 + code2 + code3) / 3 + code1 - 1);
+            if (!TBVHelper.CanGenerate(2L * (userPassword.Length + rounds * 3), rounds * 3 + 1))
+                return string.Empty;
+
             string shuffledCharacters = helper.ShuffleString(allCharacters, code1, code2, code3);
             string[] shuffledCharactersArray = helper.ConvertStringToArray(shuffledCharacters);
             string intermediatePassword = userPassword;
-            int lengthMultiplier = (code1 + code2 + code3) / 3;
-
-            for (int i = 1; i < lengthMultiplier + code1; i++)
+            for (int i = 1; i <= rounds; i++)
             {
                 if (IsCancelled) return "";
 
@@ -40,16 +42,16 @@ namespace PasswordPhraseProducer.PasswordGenerationTechniques.TbvTechniques
             string reversedPassword = new string(intermediatePassword.Reverse().ToArray());
             reversedPassword = helper.ShuffleString(reversedPassword, code1, code3, code2);
 
-            string finalPassword = "";
+            var finalPassword = new StringBuilder(2 * intermediatePassword.Length);
             for (int i = 0; i < intermediatePassword.Length; i++)
             {
                 if (IsCancelled) return "";
 
-                finalPassword += intermediatePassword[i];
-                finalPassword += reversedPassword[i];
+                finalPassword.Append(intermediatePassword[i]);
+                finalPassword.Append(reversedPassword[i]);
             }
 
-            return finalPassword;
+            return finalPassword.ToString();
         }
     }
 }

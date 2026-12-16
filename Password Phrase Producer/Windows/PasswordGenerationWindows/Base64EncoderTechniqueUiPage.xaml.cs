@@ -53,18 +53,6 @@ public partial class Base64EncoderTechniqueUiPage : PasswordGeneratorContentView
     }
 
     private async void OnCopyClicked(object sender, EventArgs e)
-    {
-        if (!string.IsNullOrWhiteSpace(resultEntry?.Text))
-        {
-            // Visual feedback
-            if (sender is Button button)
-            {
-                await AnimateCopyButton(button);
-            }
-
-            await Password_Phrase_Producer.Services.SensitiveClipboard.CopyAsync(resultEntry!.Text);
-            await ToastService.ShowCopiedAsync("Passwort");
-        }
-    }
+        => await CopyGeneratedPasswordAsync(sender);
 }
 

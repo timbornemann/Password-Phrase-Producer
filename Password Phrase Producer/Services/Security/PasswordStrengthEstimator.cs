@@ -21,9 +21,9 @@ internal static class PasswordStrengthEstimator
         var runes = password.EnumerateRunes().ToArray();
         var length = runes.Length;
         var uniqueCount = runes.Distinct().Count();
-        var groups = (password.Any(char.IsLetter) ? 1 : 0)
-            + (password.Any(char.IsDigit) ? 1 : 0)
-            + (password.Any(c => !char.IsLetterOrDigit(c) && !char.IsWhiteSpace(c)) ? 1 : 0);
+        var groups = (runes.Any(Rune.IsLetter) ? 1 : 0)
+            + (runes.Any(Rune.IsDigit) ? 1 : 0)
+            + (runes.Any(c => !Rune.IsLetterOrDigit(c) && !Rune.IsWhiteSpace(c)) ? 1 : 0);
 
         var score = Math.Min(0.9, length / 28d);
         if (groups >= 2) score += 0.05;
