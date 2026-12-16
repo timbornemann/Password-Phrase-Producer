@@ -152,13 +152,36 @@ public class PasswordVaultService
         }
     }
 
-    public async Task<bool> UnlockAsync(string password, CancellationToken cancellationToken = default)
+    public Task<bool> UnlockAsync(string password, CancellationToken cancellationToken = default)
+        => RunPasswordUnlockAsync(password, syncAfterUnlock: true, cancellationToken);
+
+    public Task<bool> UnlockWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
+        => RunPasswordUnlockAsync(password, syncAfterUnlock: false, cancellationToken);
+
+    private long LockGeneration { get { lock (_keyStateLock) return _lockGeneration; } }
+
+    private async Task<bool> RunPasswordUnlockAsync(string password, bool syncAfterUnlock, CancellationToken cancellationToken)
     {
+        var generation = LockGeneration;
+        cancellationToken.ThrowIfCancellationRequested();
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
-            return await _attemptGate.RunPasswordAsync(ProtectedAccess.PasswordVault,
-                () => UnlockInternalAsync(password, syncAfterUnlock: true, cancellationToken)).ConfigureAwait(false);
+            var accepted = await _attemptGate.RunPasswordAsync(ProtectedAccess.PasswordVault, async () =>
+            {
+                // Checks can wait behind earlier attempts. Cancel inside the gate to refund the reservation.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (generation != LockGeneration) throw new OperationCanceledException();
+                var valid = await UnlockInternalAsync(password, syncAfterUnlock, generation, cancellationToken).ConfigureAwait(false);
+                if (generation != LockGeneration) throw new OperationCanceledException();
+                if (!valid) cancellationToken.ThrowIfCancellationRequested();
+                return valid;
+            }).ConfigureAwait(false);
+            return accepted && generation == LockGeneration;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && generation != LockGeneration)
+        {
+            return false;
         }
         catch
         {
@@ -167,26 +190,10 @@ public class PasswordVaultService
         }
     }
 
-    public async Task<bool> UnlockWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
+    private async Task<bool> UnlockInternalAsync(string password, bool syncAfterUnlock, long generation,
+        CancellationToken cancellationToken)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
-        {
-            return await _attemptGate.RunPasswordAsync(ProtectedAccess.PasswordVault,
-                () => UnlockInternalAsync(password, syncAfterUnlock: false, cancellationToken)).ConfigureAwait(false);
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
-    }
-
-    private async Task<bool> UnlockInternalAsync(string password, bool syncAfterUnlock, CancellationToken cancellationToken)
-    {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
         byte[]? key = null;
         var acceptedKey = false;
         try
@@ -235,6 +242,8 @@ public class PasswordVaultService
             }
 
             if (key is null || selectedMetadata is null) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) return false;
 
             // The file and OS secure store can be out of step after an interrupted rotation.
             // Repair the self-contained file first; it remains recoverable if this process stops.
@@ -254,10 +263,8 @@ public class PasswordVaultService
 
             lock (_keyStateLock)
             {
-                if (_lockGeneration != generation)
-                {
-                    return false;
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_lockGeneration != generation) return false;
                 if (_encryptionKey is not null) CryptographicOperations.ZeroMemory(_encryptionKey);
                 _encryptionKey = key;
                 key = null;
@@ -296,6 +303,7 @@ public class PasswordVaultService
                 MessagingCenter.Send(this, VaultMessages.EntriesChanged);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return true;
         }
         catch
