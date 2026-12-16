@@ -33,6 +33,9 @@ internal static class BackupInput
         ArgumentNullException.ThrowIfNull(backup);
         if (backup.Iterations is < 10_000 or > 1_000_000)
             throw new InvalidDataException("Ungültige Schlüsselableitung in der Sicherungsdatei.");
+        if (string.IsNullOrWhiteSpace(backup.Salt) || string.IsNullOrWhiteSpace(backup.Verifier) ||
+            string.IsNullOrWhiteSpace(backup.CipherText))
+            throw new InvalidDataException("Die Sicherungsdatei enthält unvollständige Verschlüsselungsdaten.");
         try
         {
             var salt = Convert.FromBase64String(backup.Salt);
@@ -67,12 +70,16 @@ internal static class BackupInput
                 validated.Cipher.AsSpan(12 + cipherLength, 16), plaintext);
             using var document = JsonDocument.Parse(plaintext);
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries) ||
-                entries.ValueKind != JsonValueKind.Array &&
-                !(entries.ValueKind == JsonValueKind.Object && root.TryGetProperty("schemaVersion", out var schema) &&
-                  schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out var version) && version == 2 &&
-                  entries.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array))
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries))
                 throw new InvalidDataException("Die Sicherungsdatei enthält keinen gültigen Snapshot.");
+            if (root.TryGetProperty("schemaVersion", out var schema))
+            {
+                if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 2 ||
+                    entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
+                    throw new InvalidDataException("Die Sicherungsdatei enthält ein nicht unterstütztes Snapshot-Format.");
+            }
+            if (entries.ValueKind != JsonValueKind.Array || entries.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.Object))
+                throw new InvalidDataException("Die Sicherungsdatei enthält ungültige Einträge.");
             validateSnapshot?.Invoke(plaintext);
         }
         finally

@@ -23,13 +23,43 @@ public sealed class BackupInputTests
     }
 
     [Fact]
+    public void MissingBackupMetadataReportsInvalidData()
+    {
+        var backup = new PortableBackupDto { Iterations = 200_000, Salt = null! };
+        Assert.Throws<InvalidDataException>(() => BackupInput.Validate(backup));
+    }
+
+    [Theory]
+    [InlineData("{\"entries\":[null]}")]
+    [InlineData("{\"schemaVersion\":99,\"entries\":[]}")]
+    [InlineData("{\"schemaVersion\":2,\"entries\":{\"items\":[false]}}")]
+    public void PreflightRejectsUnsupportedSchemasAndInvalidEntries(string json)
+    {
+        var backup = EncryptSnapshot("backup password", json);
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, "backup password"));
+    }
+
+    [Fact]
     public void PreflightVerifiesPasswordCipherAndSnapshot()
     {
         const string password = "backup password";
+        var backup = EncryptSnapshot(password, "{\"entries\":[]}");
+        BackupInput.VerifyDecryptable(backup, password);
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, password,
+            _ => throw new InvalidDataException("Malformed entry")));
+        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, "wrong password"));
+        var tampered = Convert.FromBase64String(backup.CipherText);
+        tampered[^1] ^= 1;
+        backup.CipherText = Convert.ToBase64String(tampered);
+        Assert.ThrowsAny<CryptographicException>(() => BackupInput.VerifyDecryptable(backup, password));
+    }
+
+    private static PortableBackupDto EncryptSnapshot(string password, string json)
+    {
         var salt = RandomNumberGenerator.GetBytes(16);
         var key = Rfc2898DeriveBytes.Pbkdf2(password, salt, 200_000, HashAlgorithmName.SHA256, 32);
         var nonce = RandomNumberGenerator.GetBytes(12);
-        var plaintext = Encoding.UTF8.GetBytes("{\"entries\":[]}");
+        var plaintext = Encoding.UTF8.GetBytes(json);
         var cipher = new byte[plaintext.Length];
         var tag = new byte[16];
         using (var aes = new AesGcm(key, 16)) aes.Encrypt(nonce, plaintext, cipher, tag);
@@ -41,11 +71,7 @@ public sealed class BackupInputTests
             CipherText = Convert.ToBase64String(nonce.Concat(cipher).Concat(tag).ToArray())
         };
 
-        BackupInput.VerifyDecryptable(backup, password);
-        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, password,
-            _ => throw new InvalidDataException("Malformed entry")));
-        Assert.Throws<InvalidDataException>(() => BackupInput.VerifyDecryptable(backup, "wrong password"));
-        backup.CipherText = Convert.ToBase64String(nonce.Concat(cipher).Concat(new byte[16]).ToArray());
-        Assert.ThrowsAny<CryptographicException>(() => BackupInput.VerifyDecryptable(backup, password));
+        CryptographicOperations.ZeroMemory(key);
+        return backup;
     }
 }
