@@ -17,33 +17,78 @@ namespace Password_Phrase_Producer.Views;
 
 internal sealed record LocalReceivedBackup(byte[] Bytes, string Phrase);
 
-internal sealed class LocalSendPage : ContentPage
+internal abstract class LocalTransferPage : ContentPage
 {
-    private readonly IPAddress _address;
-    private string _phrase;
-    private readonly byte[] _backup;
-    private readonly LocalTransferActivity _activity;
+    private readonly CancellationTokenSource _activity;
+    private bool _importing;
+
+    protected LocalTransferPage(bool sending, CancellationTokenSource activity)
+    {
+        _activity = activity;
+        Token = activity.Token;
+        Title = "Lokaler Transfer";
+        BackgroundColor = Color.FromArgb("#0D1013");
+        Progress = new LocalTransferProgressView(sending, Cancel);
+    }
+
+    internal CancellationToken Token { get; }
+    internal LocalTransferProgressView Progress { get; }
+
+    internal void BeginImport()
+    {
+        // Once we start writing stores the user can no longer safely cancel the merge.
+        _importing = true;
+        Progress.ShowBusy("Führe Tresore zusammen …", canCancel: false);
+    }
+
+    protected void Cancel()
+    {
+        if (!_importing && !Token.IsCancellationRequested)
+            _activity.Cancel();
+    }
+
+    protected override bool OnBackButtonPressed()
+    {
+        Cancel();
+        return true;
+    }
+
+    protected override void OnDisappearing()
+    {
+        if (!Token.IsCancellationRequested) _activity.Cancel();
+        base.OnDisappearing();
+    }
+}
+
+internal sealed class LocalSendPage : LocalTransferPage
+{
     private readonly Label _endpoint = new() { FontSize = 18, TextColor = Colors.White };
     private readonly Label _code = new() { FontSize = 18, TextColor = Colors.White };
     private readonly Label _countdown = new() { FontSize = 13, TextColor = Color.FromArgb("#9EAAB5") };
     private readonly Label _status = new() { FontSize = 13, TextColor = Color.FromArgb("#9EAAB5") };
     private readonly GraphicsView _qr = new() { HeightRequest = 250, WidthRequest = 250,
         BackgroundColor = Colors.White, HorizontalOptions = LayoutOptions.Center };
-    private LocalTransferProtocol.LocalSendSession? _session;
-    private CancellationTokenSource? _activityToken;
-    private bool _closing;
 
-    internal LocalSendPage(IPAddress address, string phrase, byte[] backup, LocalTransferActivity activity)
+    internal LocalSendPage(CancellationTokenSource activity) : base(true, activity)
     {
-        _address = address;
-        _phrase = phrase;
-        _backup = backup;
-        _activity = activity;
-        Title = "Lokaler Transfer";
-        BackgroundColor = Color.FromArgb("#0D1013");
+        Progress.ShowBusy("Suche lokale Netzwerkadresse …");
+        Content = Progress;
+    }
+
+    internal async Task SendAsync(IPAddress address, string phrase, byte[] backup)
+    {
+        Progress.ShowBusy("Starte verschlüsselte Übertragung …");
+        await using var session = await Task.Run(() =>
+            LocalTransferProtocol.StartSend(address, phrase, backup, ApproveAsync, Token), Token);
+        Token.ThrowIfCancellationRequested();
+        _endpoint.Text = $"{session.Ticket.Address}:{session.Ticket.Port}";
+        _code.Text = phrase;
+        var matrix = new QRCodeWriter().encode(session.Ticket.ToQrText(), ZXing.BarcodeFormat.QR_CODE, 0, 0);
+        _qr.Drawable = new TransferQrDrawable(matrix);
+        _status.Text = "Warte auf das empfangende Gerät …";
         var close = new Button { Text = "Schließen", BackgroundColor = Color.FromArgb("#20272E"),
             TextColor = Colors.White, CornerRadius = 4 };
-        close.Clicked += async (_, _) => await CloseAsync();
+        close.Clicked += (_, _) => Cancel();
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = new Thickness(24, 30), Spacing = 18,
@@ -51,6 +96,7 @@ internal sealed class LocalSendPage : ContentPage
             {
                 new Label { Text = "Senden", FontSize = 28, FontAttributes = FontAttributes.Bold,
                     TextColor = Colors.White },
+                _status, _countdown,
                 _qr,
                 new Label { Text = "QR-Code und Wörter nur dem Empfänger zeigen.", FontSize = 12,
                     TextColor = Color.FromArgb("#8797A4"), HorizontalTextAlignment = TextAlignment.Center },
@@ -58,111 +104,39 @@ internal sealed class LocalSendPage : ContentPage
                 _endpoint,
                 new Label { Text = "Sitzungswörter", FontSize = 12, TextColor = Color.FromArgb("#8797A4") },
                 _code,
-                _countdown,
-                _status,
                 close
             }
         }};
-    }
-
-    protected override void OnAppearing()
-    {
-        base.OnAppearing();
-        if (_activityToken is not null) return;
-        _activityToken = _activity.Begin();
-        try
+        Dispatcher.StartTimer(TimeSpan.FromSeconds(1), () =>
         {
-            _session = LocalTransferProtocol.StartSend(_address, _phrase, _backup,
-                () => MainThread.InvokeOnMainThreadAsync(() => DisplayAlert("Transfer freigeben",
-                    "Ein Gerät mit dem Sitzungscode möchte die Tresore empfangen.", "Senden", "Ablehnen")),
-                _activityToken.Token);
-            _endpoint.Text = $"{_session.Ticket.Address}:{_session.Ticket.Port}";
-            _code.Text = _phrase;
-            var matrix = new QRCodeWriter().encode(_session.Ticket.ToQrText(), ZXing.BarcodeFormat.QR_CODE, 0, 0);
-            _qr.Drawable = new TransferQrDrawable(matrix);
-            _qr.Invalidate();
-            _status.Text = "Warte auf ein Gerät im gleichen Netzwerk …";
-            Dispatcher.StartTimer(TimeSpan.FromSeconds(1), () =>
-            {
-                if (_closing || _session is null) return false;
-                var remaining = _session.ExpiresAt - DateTimeOffset.UtcNow;
-                _countdown.Text = remaining > TimeSpan.Zero
-                    ? $"Verbleibend: {remaining.Minutes:00}:{remaining.Seconds:00}"
-                    : "Sitzung abgelaufen";
-                return remaining > TimeSpan.Zero;
-            });
-            _ = WatchSessionAsync(_session);
-        }
-        catch (Exception ex)
-        {
-            _session?.Cancel();
-            if (_session is not null) _ = DisposeSessionAsync(_session);
-            CryptographicOperations.ZeroMemory(_backup);
-            ClearAccessCode();
-            _status.Text = ex is SocketException ? "Lokaler Port konnte nicht geöffnet werden. Firewall prüfen." : ex.Message;
-            _activity.End(_activityToken);
-            _activityToken = null;
-        }
-    }
-
-    private async Task WatchSessionAsync(LocalTransferProtocol.LocalSendSession session)
-    {
+            if (Token.IsCancellationRequested || session.Completion.IsCompleted) return false;
+            var remaining = session.ExpiresAt - DateTimeOffset.UtcNow;
+            _countdown.Text = remaining > TimeSpan.Zero
+                ? $"Verbleibend: {remaining.Minutes:00}:{remaining.Seconds:00}"
+                : "Sitzung abgelaufen";
+            return remaining > TimeSpan.Zero;
+        });
         try
         {
             await session.Completion;
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                ClearAccessCode();
-                _status.Text = "Verschlüsselte Sicherung übertragen.";
-            });
-        }
-        catch (Exception ex)
-        {
-            if (!_closing)
-                await MainThread.InvokeOnMainThreadAsync(() =>
-                {
-                    ClearAccessCode();
-                    _status.Text = ex.Message;
-                });
+            _status.Text = "Verschlüsselte Sicherung übertragen.";
         }
         finally
         {
-            await session.DisposeAsync();
-            if (ReferenceEquals(_session, session)) _session = null;
+            _qr.Drawable = null;
+            _qr.Invalidate();
+            _code.Text = _endpoint.Text = _countdown.Text = string.Empty;
         }
     }
 
-    protected override void OnDisappearing()
+    private Task<bool> ApproveAsync() => MainThread.InvokeOnMainThreadAsync(async () =>
     {
-        base.OnDisappearing();
-        _closing = true;
-        _session?.Cancel();
-        _activityToken?.Cancel();
-        ClearAccessCode();
-        if (_activityToken is not null) { _activity.End(_activityToken); _activityToken = null; }
-    }
-
-    private async Task CloseAsync()
-    {
-        if (_closing) return;
-        _closing = true;
-        _session?.Cancel();
-        await Navigation.PopModalAsync();
-    }
-
-    private static async Task DisposeSessionAsync(LocalTransferProtocol.LocalSendSession session)
-    {
-        await session.DisposeAsync();
-    }
-
-    private void ClearAccessCode()
-    {
-        _qr.Drawable = null;
-        _qr.Invalidate();
-        _code.Text = string.Empty;
-        _endpoint.Text = string.Empty;
-        _phrase = string.Empty;
-    }
+        Token.ThrowIfCancellationRequested();
+        var approved = await DisplayAlert("Transfer freigeben",
+            "Ein Gerät mit dem Sitzungscode möchte die Tresore empfangen.", "Senden", "Ablehnen");
+        if (approved) _status.Text = "Sende verschlüsselte Sicherung …";
+        return approved;
+    });
 
     private sealed class TransferQrDrawable(BitMatrix matrix) : IDrawable
     {
@@ -182,10 +156,9 @@ internal sealed class LocalSendPage : ContentPage
     }
 }
 
-internal sealed class LocalReceivePage : ContentPage
+internal sealed class LocalReceivePage : LocalTransferPage
 {
-    private readonly LocalTransferActivity _activity;
-    private readonly TaskCompletionSource<LocalReceivedBackup?> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<LocalReceivedBackup> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Entry _address = Field("192.168.1.10");
     private readonly Entry _port = Field("Port");
     private readonly Entry _phrase = Field("Sechs Wörter");
@@ -193,17 +166,13 @@ internal sealed class LocalReceivePage : ContentPage
     private readonly Button _connect = new() { Text = "Empfangen", BackgroundColor = Color.FromArgb("#536D81"),
         TextColor = Colors.White, CornerRadius = 4 };
     private readonly CameraView _camera = new() { HeightRequest = 270, IsVisible = false };
-    private CancellationTokenSource? _activityToken;
+    private readonly ScrollView _connection;
     private bool _busy;
-    private bool _closing;
     private bool _scanHandled;
     private Guid? _sessionId;
 
-    internal LocalReceivePage(LocalTransferActivity activity)
+    internal LocalReceivePage(CancellationTokenSource activity) : base(false, activity)
     {
-        _activity = activity;
-        Title = "Lokaler Transfer";
-        BackgroundColor = Color.FromArgb("#0D1013");
         _port.Keyboard = Keyboard.Numeric;
         _phrase.AutomationId = "LocalTransferWords";
         _phrase.Completed += async (_, _) => await ConnectAsync();
@@ -217,40 +186,36 @@ internal sealed class LocalReceivePage : ContentPage
         _connect.Clicked += async (_, _) => await ConnectAsync();
         var cancel = new Button { Text = "Abbrechen", BackgroundColor = Colors.Transparent,
             TextColor = Color.FromArgb("#9EAAB5") };
-        cancel.Clicked += async (_, _) => await CloseAsync();
-        Content = new ScrollView { Content = new VerticalStackLayout
+        cancel.Clicked += (_, _) => Cancel();
+        _connection = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = new Thickness(24, 30), Spacing = 14,
             Children =
             {
                 new Label { Text = "Empfangen", FontSize = 28, FontAttributes = FontAttributes.Bold,
                     TextColor = Colors.White },
-                scan, _camera,
+                _status, scan, _camera,
                 new Label { Text = "IP-Adresse", TextColor = Color.FromArgb("#9EAAB5") }, _address,
                 new Label { Text = "Port", TextColor = Color.FromArgb("#9EAAB5") }, _port,
                 new Label { Text = "Sitzungswörter", TextColor = Color.FromArgb("#9EAAB5") }, _phrase,
-                _connect, _status, cancel
+                _connect, cancel
             }
         }};
+        Progress.IsVisible = false;
+        Content = new Grid { Children = { _connection, Progress } };
     }
 
-    internal Task<LocalReceivedBackup?> WaitForResultAsync() => _result.Task;
-
-    protected override void OnAppearing()
+    internal async Task<LocalReceivedBackup> WaitForResultAsync()
     {
-        base.OnAppearing();
-        _activityToken ??= _activity.Begin();
+        using var registration = Token.Register(() => _result.TrySetCanceled(Token));
+        return await _result.Task;
     }
 
-    protected override async void OnDisappearing()
+    protected override void OnDisappearing()
     {
-        base.OnDisappearing();
-        _closing = true;
-        _activityToken?.Cancel();
-        await StopCameraAsync();
         _phrase.Text = string.Empty;
-        _result.TrySetResult(null);
-        if (_activityToken is not null) { _activity.End(_activityToken); _activityToken = null; }
+        if (_camera.IsVisible) _ = StopCameraAsync();
+        base.OnDisappearing();
     }
 
     private static Entry Field(string placeholder) => new FramedEntry
@@ -264,11 +229,12 @@ internal sealed class LocalReceivePage : ContentPage
 
     private async Task StartCameraAsync()
     {
-        if (_busy || _closing) return;
+        if (_busy || Token.IsCancellationRequested) return;
         _scanHandled = false;
         try
         {
             var permission = await Permissions.RequestAsync<Permissions.Camera>();
+            if (Token.IsCancellationRequested || _busy) return;
             if (permission != PermissionStatus.Granted)
                 throw new InvalidOperationException("Kamerazugriff fehlt. IP und Wörter können manuell eingegeben werden.");
             _camera.IsVisible = true;
@@ -280,11 +246,17 @@ internal sealed class LocalReceivePage : ContentPage
                 try { await Task.WhenAny(ready.Task, Task.Delay(5000)); }
                 finally { _camera.CamerasLoaded -= Loaded; }
             }
+            if (Token.IsCancellationRequested || _busy) return;
             var camera = _camera.Cameras.FirstOrDefault();
             if (camera is null) throw new InvalidOperationException("Keine Kamera gefunden.");
             _camera.Camera = camera;
             if (await _camera.StartCameraAsync(default) != CameraResult.Success)
                 throw new InvalidOperationException("Kamera konnte nicht gestartet werden.");
+            if (Token.IsCancellationRequested || _busy)
+            {
+                await StopCameraAsync();
+                return;
+            }
             _camera.BarCodeDetectionEnabled = true;
             _status.Text = "QR-Code scannen …";
         }
@@ -298,7 +270,7 @@ internal sealed class LocalReceivePage : ContentPage
         if (text is null) return;
         MainThread.BeginInvokeOnMainThread(async () =>
         {
-            if (_busy || _closing || _scanHandled) return;
+            if (_busy || Token.IsCancellationRequested || _scanHandled) return;
             _scanHandled = true;
             try
             {
@@ -324,38 +296,39 @@ internal sealed class LocalReceivePage : ContentPage
 
     private async Task ConnectAsync()
     {
-        if (_busy || _closing || _activityToken is null) return;
+        if (_busy || Token.IsCancellationRequested) return;
         _busy = true;
         _connect.IsEnabled = false;
         try
         {
             var ticket = LocalTransferTicket.ParseManual(_address.Text, _port.Text, _phrase.Text, _sessionId);
-            _status.Text = "Verbinde verschlüsselt …";
-            var bytes = await LocalTransferProtocol.ReceiveAsync(ticket, _activityToken.Token);
-            if (_closing || _activityToken.IsCancellationRequested)
+            _phrase.Unfocus();
+            if (_camera.IsVisible) await StopCameraAsync();
+            Token.ThrowIfCancellationRequested();
+            _connection.IsVisible = false;
+            Progress.IsVisible = true;
+            Progress.ShowBusy("Verbinde verschlüsselt …");
+            var status = new Progress<string>(message =>
             {
+                if (!_result.Task.IsCompleted && _busy) Progress.ShowBusy(message);
+            });
+            var bytes = await LocalTransferProtocol.ReceiveAsync(ticket, Token, status);
+            _phrase.Text = string.Empty;
+            // Keep this modal in place for verification, vault prompts and the import.
+            if (!_result.TrySetResult(new LocalReceivedBackup(bytes, ticket.Phrase)))
                 CryptographicOperations.ZeroMemory(bytes);
-                return;
-            }
-            _result.TrySetResult(new LocalReceivedBackup(bytes, ticket.Phrase));
-            await Navigation.PopModalAsync();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !_closing)
+        catch (OperationCanceledException) when (Token.IsCancellationRequested) { }
+        catch (Exception ex)
         {
             _status.Text = ex is SocketException ? "Verbindung fehlgeschlagen. IP, Port und Firewall prüfen." :
                 ex is InvalidDataException ? ex.Message :
                 ex is IOException ? "Die Übertragung wurde unterbrochen." :
                 ex is OperationCanceledException ? "Verbindung abgebrochen oder abgelaufen." : ex.Message;
+            Progress.IsVisible = false;
+            _connection.IsVisible = true;
+            _busy = false;
+            _connect.IsEnabled = true;
         }
-        finally { _busy = false; _connect.IsEnabled = true; }
-    }
-
-    private async Task CloseAsync()
-    {
-        if (_closing) return;
-        _closing = true;
-        _activityToken?.Cancel();
-        _result.TrySetResult(null);
-        await Navigation.PopModalAsync();
     }
 }

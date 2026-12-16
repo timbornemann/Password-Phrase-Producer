@@ -9,7 +9,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
-using Microsoft.Maui.Controls;
 using Microsoft.Maui.Storage;
 using Microsoft.Maui.ApplicationModel;
 using Password_Phrase_Producer.Models;
@@ -375,14 +374,24 @@ public class DataVaultService
     }
 
     public Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default) =>
-        _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
-            () => TryUnlockWithStoredKeyCoreAsync(cancellationToken));
+        TryUnlockWithStoredKeyAsync(syncAfterUnlock: true, cancellationToken);
 
-    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(CancellationToken cancellationToken)
+    public Task<bool> TryUnlockWithStoredKeyWithoutSyncAsync(CancellationToken cancellationToken = default) =>
+        TryUnlockWithStoredKeyAsync(syncAfterUnlock: false, cancellationToken);
+
+    private Task<bool> TryUnlockWithStoredKeyAsync(bool syncAfterUnlock, CancellationToken cancellationToken)
     {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
         long generation;
         lock (_keyStateLock) generation = _lockGeneration;
+        return _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
+            () => TryUnlockWithStoredKeyCoreAsync(generation, syncAfterUnlock, cancellationToken));
+    }
+
+    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, bool syncAfterUnlock, CancellationToken cancellationToken)
+    {
+        lock (_keyStateLock)
+            if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
+        using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
             var storedKeyBase64 = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
@@ -400,6 +409,7 @@ public class DataVaultService
             {
                 var encryptedKey = Convert.FromBase64String(storedKeyBase64);
                 key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested) return false;
 
                 var expectedVerifier = Convert.FromBase64String(metadata.Verifier);
                 var actualVerifier = CreateVerifier(key);
@@ -432,7 +442,7 @@ public class DataVaultService
 
                 lock (_keyStateLock)
                 {
-                    if (_lockGeneration != generation)
+                    if (_lockGeneration != generation || cancellationToken.IsCancellationRequested)
                     {
                         return false;
                     }
@@ -443,7 +453,7 @@ public class DataVaultService
                     _activePasswordMetadata = metadata;
                 }
 
-                if (await _syncService.IsConfiguredAsync().ConfigureAwait(false))
+                if (syncAfterUnlock && await _syncService.IsConfiguredAsync().ConfigureAwait(false))
                 {
                     await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try

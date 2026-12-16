@@ -399,15 +399,4 @@ public sealed class PasswordChangeIntegrationTests
             if (Directory.Exists(Root)) Directory.Delete(Root, true);
         }
     }
-
-    private sealed class MemorySyncFiles : ISyncFileService
-    {
-        private byte[]? _bytes;
-        public Task<string?> PickAndPersistFileAsync() => Task.FromResult<string?>("shared");
-        public Task<string?> CreateAndPersistFileAsync(string defaultName) => Task.FromResult<string?>("shared");
-        public Task<Stream> OpenReadAsync(string path) => Task.FromResult<Stream>(new MemoryStream(_bytes ?? throw new IOException("offline")));
-        public Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken = default) { _bytes = contents.ToArray(); return Task.CompletedTask; }
-        public Task<bool> ExistsAsync(string path) => Task.FromResult(_bytes is not null);
-        public string GetDisplayName(string path) => path;
-    }
 }

@@ -557,6 +557,8 @@
                     <Border.StrokeShape><RoundRectangle CornerRadius="6" /></Border.StrokeShape>
                     <VerticalStackLayout Spacing="10">
                         <Label Text="Lokaler Transfer" FontSize="16" FontAttributes="Bold" TextColor="White" />
+                        <Label Text="Übertrage deine Tresore verschlüsselt im selben Netzwerk. Entsperre sie einzeln mit Passwort oder eingerichteter Biometrie."
+                            FontSize="12" TextColor="{StaticResource TextTertiary}" />
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
                             <Button Text="Senden" Clicked="OnLocalSendClicked"
                                 BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"

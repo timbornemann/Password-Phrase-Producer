@@ -80,6 +80,14 @@ The authenticator module supports:
 
 ---
 
+## Local device transfer
+
+On Windows and Android, open **Einstellungen → Daten → Lokaler Transfer** on both devices in the same private network. Choose **Senden** on the source device and **Empfangen** on the other. Scan the QR code or enter the address, port and six session words, then approve the connection on the sender.
+
+Each device asks you to unlock the required local vaults individually. Use the vault password or, if enabled for that vault, Windows Hello or Android biometrics. A typo keeps you on the same step and preserves the downloaded backup. The usual attempt limits still apply. The receiver only creates missing vaults after you confirm the import. Local transfer does not start a sync with the configured file.
+
+---
+
 ## 🔄 Encrypted sync file
 
 Synchronization is built around a single encrypted file that contains:

@@ -65,7 +65,7 @@ internal static class LocalTransferProtocol
     }
 
     internal static async Task<byte[]> ReceiveAsync(LocalTransferTicket ticket,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, IProgress<string>? progress = null)
     {
         if (!LocalTransferAddresses.IsPrivate(ticket.Address))
             throw new InvalidDataException("Nur private LAN-Adressen sind erlaubt.");
@@ -130,6 +130,7 @@ internal static class LocalTransferProtocol
             await tls.WriteAsync(clientProof, timeout.Token).ConfigureAwait(false);
             await tls.FlushAsync(timeout.Token).ConfigureAwait(false);
 
+            progress?.Report("Warte auf die Freigabe am sendenden Gerät …");
             var response = new byte[1];
             await tls.ReadExactlyAsync(response, timeout.Token).ConfigureAwait(false);
             if (response[0] != 1)
@@ -137,6 +138,7 @@ internal static class LocalTransferProtocol
                     ? "Der Sender hat die Übertragung abgelehnt."
                     : "Die Anmeldung am Sender ist fehlgeschlagen.");
 
+            progress?.Report("Empfange verschlüsselte Sicherung …");
             var lengthBytes = new byte[4];
             await tls.ReadExactlyAsync(lengthBytes, timeout.Token).ConfigureAwait(false);
             var length = BinaryPrimitives.ReadInt32BigEndian(lengthBytes);
@@ -295,7 +297,7 @@ internal static class LocalTransferProtocol
                 }
 
                 // A valid request is approved once at the sender before any backup bytes flow.
-                var approved = await _approve().ConfigureAwait(false);
+                var approved = await _approve().WaitAsync(_lifetime.Token).ConfigureAwait(false);
                 if (!approved)
                 {
                     await tls.WriteAsync(new byte[] { 0 }, _lifetime.Token).ConfigureAwait(false);

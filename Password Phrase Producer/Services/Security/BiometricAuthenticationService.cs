@@ -145,7 +145,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
                 callback.SetPrompt(prompt);
 
                 var promptInfoBuilder = new AndroidX.Biometric.BiometricPrompt.PromptInfo.Builder()
-                    .SetTitle("Passwort Tresor")
+                    .SetTitle("Password Phrase Producer")
                     .SetSubtitle(reason)
                     .SetNegativeButtonText("Abbrechen")
                     .SetConfirmationRequired(false);

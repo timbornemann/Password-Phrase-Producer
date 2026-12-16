@@ -378,14 +378,24 @@ public class PasswordVaultService
     }
 
     public Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default) =>
-        _attemptGate.RunBiometricAsync(ProtectedAccess.PasswordVault,
-            () => TryUnlockWithStoredKeyCoreAsync(cancellationToken));
+        TryUnlockWithStoredKeyAsync(syncAfterUnlock: true, cancellationToken);
 
-    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(CancellationToken cancellationToken)
+    public Task<bool> TryUnlockWithStoredKeyWithoutSyncAsync(CancellationToken cancellationToken = default) =>
+        TryUnlockWithStoredKeyAsync(syncAfterUnlock: false, cancellationToken);
+
+    private Task<bool> TryUnlockWithStoredKeyAsync(bool syncAfterUnlock, CancellationToken cancellationToken)
     {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
         long generation;
         lock (_keyStateLock) generation = _lockGeneration;
+        return _attemptGate.RunBiometricAsync(ProtectedAccess.PasswordVault,
+            () => TryUnlockWithStoredKeyCoreAsync(generation, syncAfterUnlock, cancellationToken));
+    }
+
+    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, bool syncAfterUnlock, CancellationToken cancellationToken)
+    {
+        lock (_keyStateLock)
+            if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
+        using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
             var storedKeyBase64 = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
@@ -402,6 +412,7 @@ public class PasswordVaultService
             {
                 var encryptedKey = Convert.FromBase64String(storedKeyBase64);
                 key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested) return false;
 
                 var expectedVerifier = Convert.FromBase64String(metadata.Verifier);
                 var actualVerifier = CreateVerifier(key);
@@ -434,7 +445,7 @@ public class PasswordVaultService
 
                 lock (_keyStateLock)
                 {
-                    if (_lockGeneration != generation)
+                    if (_lockGeneration != generation || cancellationToken.IsCancellationRequested)
                     {
                         return false;
                     }
@@ -445,7 +456,7 @@ public class PasswordVaultService
                     _activePasswordMetadata = metadata;
                 }
 
-                if (await _syncService.IsConfiguredAsync().ConfigureAwait(false))
+                if (syncAfterUnlock && await _syncService.IsConfiguredAsync().ConfigureAwait(false))
                 {
                     await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try

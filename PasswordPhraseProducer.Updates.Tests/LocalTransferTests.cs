@@ -192,6 +192,33 @@ public sealed class LocalTransferTests
     }
 
     [Fact]
+    public async Task CancellingDuringSenderApprovalReleasesTheBackupWithoutWaitingForTheDialog()
+    {
+        var address = LocalTransferAddresses.Find().FirstOrDefault();
+        Assert.NotNull(address);
+        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
+        var backup = CreateEmptyBackup(phrase);
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var sender = LocalTransferProtocol.StartSend(address, phrase, backup, () =>
+        {
+            shown.TrySetResult();
+            return approval.Task;
+        });
+        var receive = LocalTransferProtocol.ReceiveAsync(sender.Ticket);
+        try
+        {
+            await shown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            sender.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                sender.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(backup.All(value => value == 0));
+            await Assert.ThrowsAnyAsync<IOException>(() => receive.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { approval.TrySetResult(false); }
+    }
+
+    [Fact]
     public async Task ManualAddressAndWordsCanReceiveWithoutQrSessionId()
     {
         var address = LocalTransferAddresses.Find().FirstOrDefault();
