@@ -53,7 +53,11 @@ The app offers two separate encrypted vaults:
 
 Password Vault entries can use any generation method directly from the editor. Generated results can also be applied to a new or existing entry using **Im Tresor verwenden**. When saving an existing entry with a new password, choose **Ja, übernehmen** if the password has already been changed at the service. This saves the editor changes and makes the new password current in one operation. Choose **Nur vormerken** to keep the current password until **Wechsel bestätigen** is selected in the detail view. The last previous password is available only in the detail view and can be removed there.
 
-Each Password Vault entry can optionally hold recovery codes issued by the account provider. Expand **Backup-Codes** while adding or editing an entry. Type a code or use **Liste einfügen** with one code per line. The editor keeps existing codes hidden and lets you remove them by number. Open the entry details and tap the eye beside a code to reveal it. Revealing another code hides the previous one.
+Each Password Vault entry can optionally hold recovery codes issued by the account provider. Expand **Backup-Codes** while adding or editing an entry. Type a code or use **Liste einfügen** with one code per line. The editor keeps codes hidden and lets you remove them by number. If your provider issues a fresh set, choose **Liste ersetzen**, enter the new codes and confirm the replacement when saving. The new list starts with all codes available.
+
+Open the entry details to see how many codes remain. A warning appears when fewer than three are available. Tap the eye to reveal one code at a time or copy a masked code directly. Copying leaves the code available. After redeeming it, confirm **Als verwendet markieren** in the prompt or use the check mark to open that prompt later. Used codes are hidden by default. **Verwendete anzeigen** shows their numbers and redemption dates. **Rückgängig** makes a code available again if it was marked by mistake.
+
+Usage and undo actions sync per code. If two devices mark different codes while offline, both changes survive the next merge. Replacing the list retires the previous set and its usage history across devices.
 
 ### Linked Authenticator codes
 
@@ -65,7 +69,7 @@ Each linked password requires separate approval. Use the lock beside a code to r
 
 Links travel with the password through sync, backups and local transfer. Each device requires its own approval. If the Authenticator account arrives later, its link remains pending. A confirmed deletion removes the link automatically when the password vault can safely save the change. Accounts with matching names are never substituted.
 
-Update every device before sharing files that contain backup codes or links. The app reads older snapshots and sync files. It uses password snapshot and sync format 4 for links, version 3 for backup codes alone and version 2 for entries without either feature. This prevents older clients from silently losing new fields. Full backups and local transfer retain the encrypted v3 backup envelope.
+Update every device before sharing files that contain backup codes or links. The app reads older snapshots and sync files. It uses password snapshot and sync format 5 for code usage, undo and list replacement, version 4 for links, version 3 for backup codes alone and version 2 for entries without these features. This prevents older clients from silently losing new fields. Full backups and local transfer retain the encrypted v3 backup envelope.
 
 A small amber exclamation mark in the Password Vault overview highlights active passwords unchanged for at least 180 days. It opens the entry details and has no popup or notification. Password change dates are encrypted with the entry and preserved by sync and backups. Editing metadata or staging a password does not reset the reminder; confirming a different active password does. For older entries without a password change date, the last recorded entry edit is used as a conservative lower bound and preserved on subsequent edits.
 

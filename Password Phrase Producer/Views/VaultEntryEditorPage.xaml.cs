@@ -23,6 +23,7 @@ public partial class VaultEntryEditorPage : ContentPage
     private Page? _modalHost;
     private readonly VaultEntryEditorKind _kind;
     private readonly PasswordVaultService? _vault;
+    private PasswordVaultEntry? _backupCodeSnapshot;
     private bool _isGenerating;
     private bool _closed;
     private bool _saving;
@@ -42,7 +43,10 @@ public partial class VaultEntryEditorPage : ContentPage
         {
             AuthenticatorSection.IsVisible = true;
             RefreshAuthenticatorLink(draft);
-            CodeEditor.LoadCodes(draft.BackupCodes);
+            // Detach the original codes and their identities from the visual binding context.
+            _backupCodeSnapshot = new PasswordVaultEntry();
+            _backupCodeSnapshot.CopyBackupCodesFrom(draft);
+            CodeEditor.LoadCodes(_backupCodeSnapshot);
             CodeEditor.IsVisible = true;
             draft.BackupCodes = [];
         }
@@ -143,13 +147,14 @@ public partial class VaultEntryEditorPage : ContentPage
 
     private async void OnSaveClicked(object? sender, EventArgs e)
     {
-        if (_saving || _closed || TotpDialog.IsVisible || _kind != VaultEntryEditorKind.Data && _vault?.IsUnlocked != true) return;
+        if (_saving || _closed || _isGenerating || TotpDialog.IsVisible || _kind != VaultEntryEditorKind.Data && _vault?.IsUnlocked != true) return;
         _saving = true;
         try
         {
             if (BindingContext is not PasswordVaultEntry entry) return;
             string[] codes = [];
-            if (_kind != VaultEntryEditorKind.Data && !CodeEditor.TryGetCodes(out codes))
+            bool replaceAll = false;
+            if (_kind != VaultEntryEditorKind.Data && !CodeEditor.TryGetCodes(out codes, out replaceAll))
             {
                 // The Save button may be several screens below a long list of codes.
                 await EditorScroll.ScrollToAsync(CodeEditor, ScrollToPosition.Start, true);
@@ -177,7 +182,28 @@ public partial class VaultEntryEditorPage : ContentPage
                 if (_closed || _vault?.IsUnlocked != true || choice != accept && choice != defer) return;
                 confirmPasswordChange = choice == accept;
             }
-            if (_kind != VaultEntryEditorKind.Data) result.BackupCodes = codes;
+            if (_kind != VaultEntryEditorKind.Data)
+            {
+                if (replaceAll)
+                {
+                    var newList = codes.Length == 1 ? "1 Code" : $"{codes.Length} Codes";
+                    var message = $"Die neue Liste enthält {newList}. Beim Speichern werden alle bisherigen " +
+                                  "Backup-Codes und ihr Nutzungsstatus ersetzt. Alle neuen Codes gelten als unbenutzt.";
+                    if (!await DisplayAlert("Liste ersetzen?", message, "Liste ersetzen", "Zurück")) return;
+                }
+                if (_closed || _vault?.IsUnlocked != true || _backupCodeSnapshot is null) return;
+                // Restore only the original code state. Keep edited fields and the current 2FA link.
+                result.CopyBackupCodesFrom(_backupCodeSnapshot);
+                try
+                {
+                    result.SetBackupCodes(codes, replaceAll);
+                }
+                catch (InvalidDataException ex)
+                {
+                    await DisplayAlert("Backup-Codes", ex.Message, "OK");
+                    return;
+                }
+            }
             _resultSource.TrySetResult(new VaultEntryEditorResult(result, confirmPasswordChange));
         }
         finally { _saving = false; }
@@ -211,7 +237,7 @@ public partial class VaultEntryEditorPage : ContentPage
 
     private async void OnGeneratePasswordClicked(object? sender, EventArgs e)
     {
-        if (_isGenerating || _closed || _vault?.IsUnlocked != true) return;
+        if (_isGenerating || _saving || _closed || _vault?.IsUnlocked != true) return;
         _isGenerating = true;
         try
         {
@@ -315,6 +341,7 @@ public partial class VaultEntryEditorPage : ContentPage
     protected override bool OnBackButtonPressed()
     {
         if (TotpDialog.Cancel()) return true;
+        if (_saving || CodeEditor.CancelReplacement()) return true;
         if (!_resultSource.Task.IsCompleted)
         {
             _resultSource.TrySetResult(null);
@@ -345,6 +372,7 @@ public partial class VaultEntryEditorPage : ContentPage
         TotpDialog.Cancel();
         _resultSource.TrySetResult(null);
         BindingContext = null;
+        _backupCodeSnapshot = null;
         CodeEditor.Clear();
         SensitivePageTextClearer.Clear(Content);
         CategorySuggestions.Clear();

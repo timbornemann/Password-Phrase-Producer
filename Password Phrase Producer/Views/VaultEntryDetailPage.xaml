@@ -86,7 +86,7 @@
                          Clicked="OnCloseClicked" />
         </Grid>
 
-        <ScrollView Grid.Row="1">
+        <ScrollView x:Name="DetailScroll" Grid.Row="1">
             <VerticalStackLayout Padding="16,0,16,24" Spacing="14">
                 
                 <!-- Main Info Card -->
@@ -187,8 +187,33 @@
                     Padding="16"
                     IsVisible="False">
                     <VerticalStackLayout Spacing="10">
-                        <Label Text="Backup-Codes" Style="{StaticResource FieldLabelStyle}" />
-                        <VerticalStackLayout x:Name="BackupCodeRows" Spacing="6" />
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <Label Text="Backup-Codes" Style="{StaticResource FieldLabelStyle}" VerticalOptions="Center" />
+                            <ActivityIndicator x:Name="SavingCodeUse" Grid.Column="1" IsVisible="False"
+                                               WidthRequest="18" HeightRequest="18" Color="{StaticResource BrandAccent}"
+                                               SemanticProperties.Description="Status wird gespeichert" />
+                            <Label x:Name="BackupCodeCount" AutomationId="VaultBackupCodeCount" Grid.Column="2"
+                                   FontSize="13" FontAttributes="Bold" TextColor="{StaticResource TextSecondary}" />
+                        </Grid>
+                        <Label x:Name="BackupCodeWarning" AutomationId="VaultBackupCodeWarning" IsVisible="False"
+                               FontSize="13" TextColor="{StaticResource BrandWarning}" />
+                        <Button x:Name="ShowUsedCodes" AutomationId="VaultBackupCodeShowUsed" IsVisible="False"
+                                Style="{StaticResource SecondaryButtonStyle}" Clicked="OnShowUsedCodesClicked" />
+                        <VerticalStackLayout x:Name="BackupCodeRows" Spacing="6">
+                            <!-- Only one prompt is inserted directly below the selected code. -->
+                            <Border x:Name="CodePrompt" StrokeThickness="0" StrokeShape="RoundRectangle 5"
+                                    BackgroundColor="{StaticResource BackgroundInput}" IsVisible="False" Padding="12">
+                                <VerticalStackLayout Spacing="8">
+                                    <Label x:Name="CodePromptText" AutomationId="VaultBackupCodePrompt"
+                                           FontSize="13" TextColor="{StaticResource TextSecondary}" />
+                                    <Button x:Name="ConfirmCodeUse" AutomationId="VaultBackupCodeConfirm"
+                                            Style="{StaticResource PrimaryButtonStyle}" Text="Als verwendet markieren"
+                                            FontSize="13" Padding="6,4" Clicked="OnConfirmCodeUseClicked" />
+                                    <Button x:Name="CancelCodeUse" AutomationId="VaultBackupCodeCancel"
+                                            Style="{StaticResource SecondaryButtonStyle}" Clicked="OnCancelCodeUseClicked" />
+                                </VerticalStackLayout>
+                            </Border>
+                        </VerticalStackLayout>
                     </VerticalStackLayout>
                 </Border>
 

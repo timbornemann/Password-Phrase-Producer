@@ -311,7 +311,19 @@ public partial class VaultPage : ContentPage
                 var updated = await _viewModel.VaultService.ApplyPasswordChangeAsync(snapshot.Id, snapshot.ModifiedAt, action);
                 entry = updated;
                 return updated;
+            }, async (snapshot, index, used, token) =>
+            {
+                var updated = await _viewModel.VaultService.SetBackupCodeUsedAsync(snapshot, index, used, token);
+                token.ThrowIfCancellationRequested();
+                entry = updated;
+                return updated;
             }));
+        }
+        catch (VaultEntryConflictException)
+        {
+            await ShowEntryErrorAsync(appearance, "Eintrag geändert",
+                "Der Eintrag wurde inzwischen geändert oder gelöscht. Bitte öffne ihn erneut.");
+            return;
         }
         catch (Exception ex)
         {

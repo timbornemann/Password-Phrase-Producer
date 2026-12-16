@@ -25,7 +25,15 @@
                 <Button x:Name="ToggleButton" AutomationId="EditBackupCodes" Grid.Column="1"
                         Style="{StaticResource CodeButton}" Text="Hinzufügen" Clicked="OnToggleClicked" />
             </Grid>
+            <VerticalStackLayout x:Name="ReplacementNotice" IsVisible="False" Spacing="6">
+                <Label Text="Beim Speichern ersetzt die neue Liste alle bisherigen Codes und deren Nutzungsstatus. Alle neuen Codes gelten als unbenutzt."
+                       FontSize="12" TextColor="{StaticResource BrandWarning}" />
+                <Button Text="Ersetzen abbrechen" AutomationId="CancelReplaceBackupCodes"
+                        Style="{StaticResource CodeButton}" Clicked="OnCancelReplacementClicked" />
+            </VerticalStackLayout>
             <VerticalStackLayout x:Name="EditorPanel" Spacing="8" IsVisible="False">
+                <Button x:Name="ReplaceButton" Text="Liste ersetzen" AutomationId="ReplaceBackupCodes"
+                        Style="{StaticResource CodeButton}" Clicked="OnReplaceClicked" />
                 <controls:FramedEntry x:Name="CodeInput" AutomationId="BackupCodeInput"
                                       Placeholder="Einzelner Backup-Code" IsPassword="True"
                                       IsTextPredictionEnabled="False" IsSpellCheckEnabled="False"
@@ -40,7 +48,7 @@
                     <Button x:Name="PasteButton" Text="Liste einfügen" AutomationId="PasteBackupCodes"
                             Grid.Column="1" Style="{StaticResource CodeButton}" Clicked="OnPasteClicked" />
                 </Grid>
-                <Label Text="Für eine Liste kopiere einen Code pro Zeile. Anzeigen kannst du die Codes nur in den Eintragsdetails."
+                <Label Text="Kopiere für „Liste einfügen“ einen Code pro Zeile. Die Codes bleiben hier verborgen."
                        FontSize="12" TextColor="{StaticResource TextTertiary}" />
                 <Label x:Name="ErrorLabel" IsVisible="False" TextColor="{StaticResource BrandError}" FontSize="12" />
                 <VerticalStackLayout x:Name="Rows" Spacing="2">
