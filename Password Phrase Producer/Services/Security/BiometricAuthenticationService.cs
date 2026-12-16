@@ -119,7 +119,8 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         }
     }
 
-    private async Task<BiometricAuthOutcome?> AuthenticateInternalAsync(string reason, Javax.Crypto.Cipher? cipher, CancellationToken cancellationToken)
+    internal static async Task<BiometricAuthOutcome?> AuthenticateInternalAsync(string reason, Javax.Crypto.Cipher? cipher,
+        CancellationToken cancellationToken, AndroidX.Fragment.App.FragmentActivity? host = null)
     {
         if (cancellationToken.IsCancellationRequested) return BiometricAuthOutcome.Cancelled;
         if (string.IsNullOrWhiteSpace(reason))
@@ -127,7 +128,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             reason = "Authentifizierung erforderlich";
         }
 
-        var activity = Microsoft.Maui.ApplicationModel.Platform.CurrentActivity;
+        var activity = host ?? Microsoft.Maui.ApplicationModel.Platform.CurrentActivity;
         if (activity is null)
         {
             return BiometricAuthOutcome.Unavailable;

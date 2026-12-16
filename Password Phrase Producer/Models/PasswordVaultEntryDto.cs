@@ -32,6 +32,15 @@ public class PasswordVaultEntryDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? AuthenticatorEntryId { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AdditionalWebsites { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AndroidAppBinding[]? AndroidApps { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, DateTimeOffset>? AutofillChanges { get; set; }
+
     public string Category { get; set; } = string.Empty;
 
     public string Url { get; set; } = string.Empty;
@@ -46,6 +55,7 @@ public class PasswordVaultEntryDto
 
     public static PasswordVaultEntryDto FromModel(PasswordVaultEntry entry)
     {
+        var targets = entry.IsDeleted ? null : AutofillAssignments.Read(entry);
         var backup = PrepareBackupCodes(entry.IsDeleted, entry.BackupCodes, entry.BackupCodeUses);
         return new PasswordVaultEntryDto
         {
@@ -62,6 +72,9 @@ public class PasswordVaultEntryDto
             BackupCodeUsageBaseModifiedAt = entry.IsDeleted ? null
                 : ValidateUsageBase(entry.BackupCodeUsageBaseModifiedAt, entry.ModifiedAt),
             AuthenticatorEntryId = entry.IsDeleted ? null : entry.AuthenticatorEntryId,
+            AdditionalWebsites = targets?.Websites is { Length: > 0 } sites ? sites : null,
+            AndroidApps = targets?.Apps is { Length: > 0 } apps ? apps : null,
+            AutofillChanges = targets?.Changes is { Count: > 0 } changes ? changes : null,
             Category = entry.Category,
             Url = entry.Url,
             Notes = entry.Notes,
@@ -75,7 +88,7 @@ public class PasswordVaultEntryDto
     public PasswordVaultEntry ToModel()
     {
         var backup = PrepareBackupCodes(IsDeleted, BackupCodes, BackupCodeUses);
-        return new PasswordVaultEntry
+        var entry = new PasswordVaultEntry
         {
             Id = Id == Guid.Empty ? Guid.NewGuid() : Id,
             Label = Label,
@@ -97,6 +110,9 @@ public class PasswordVaultEntryDto
             PasswordChangedAt = PasswordChangedAt,
             IsDeleted = IsDeleted
         };
+        if (!IsDeleted)
+            AutofillAssignments.Read(AdditionalWebsites, AndroidApps, AutofillChanges, ModifiedAt).CopyTo(entry);
+        return entry;
     }
 
     private static (string[] Codes, BackupCodeUse?[] Uses) PrepareBackupCodes(

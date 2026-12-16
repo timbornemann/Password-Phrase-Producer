@@ -76,7 +76,7 @@ internal static class BackupInput
             if (root.TryGetProperty("schemaVersion", out var schema))
             {
                 if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) ||
-                    !(version == 2 || passwordVault && version is 3 or 4 or 5) ||
+                    !(version == 2 || passwordVault && version is 3 or 4 or 5 or 6) ||
                     entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
                     throw new InvalidDataException("Die Sicherungsdatei enthält ein nicht unterstütztes Snapshot-Format.");
             }

@@ -21,22 +21,10 @@ internal static class PasswordEntrySetComparer
                 !byId.TryGetValue(entry.Id, out var other) ||
                 entry.ModifiedAt != other.ModifiedAt ||
                 entry.IsDeleted != other.IsDeleted ||
-                entry.Label != other.Label ||
-                entry.Username != other.Username ||
-                entry.Password != other.Password ||
-                entry.PendingPassword != other.PendingPassword ||
-                entry.PreviousPassword != other.PreviousPassword ||
-                !entry.BackupCodes.SequenceEqual(other.BackupCodes, StringComparer.Ordinal) ||
-                !entry.BackupCodeUses.SequenceEqual(other.BackupCodeUses) ||
-                entry.BackupCodesReplacedAt != other.BackupCodesReplacedAt ||
-                entry.BackupCodesModifiedAt != other.BackupCodesModifiedAt ||
+                !SameEditableContent(entry, other) ||
                 entry.BackupCodeUsageBaseModifiedAt != other.BackupCodeUsageBaseModifiedAt ||
-                entry.AuthenticatorEntryId != other.AuthenticatorEntryId ||
-                entry.PasswordChangedAt != other.PasswordChangedAt ||
-                entry.Category != other.Category ||
-                entry.Url != other.Url ||
-                entry.Notes != other.Notes ||
-                entry.FreeText != other.FreeText)
+                !AutofillAssignments.Equivalent(entry, other) ||
+                entry.PasswordChangedAt != other.PasswordChangedAt)
             {
                 return false;
             }
@@ -44,4 +32,15 @@ internal static class PasswordEntrySetComparer
 
         return true;
     }
+
+    internal static bool SameEditableContent(PasswordVaultEntry entry, PasswordVaultEntry other) =>
+        entry.Label == other.Label && entry.Username == other.Username &&
+        entry.Password == other.Password && entry.PendingPassword == other.PendingPassword &&
+        entry.PreviousPassword == other.PreviousPassword &&
+        entry.BackupCodes.SequenceEqual(other.BackupCodes, StringComparer.Ordinal) &&
+        entry.BackupCodeUses.SequenceEqual(other.BackupCodeUses) &&
+        entry.BackupCodesReplacedAt == other.BackupCodesReplacedAt &&
+        entry.BackupCodesModifiedAt == other.BackupCodesModifiedAt &&
+        entry.AuthenticatorEntryId == other.AuthenticatorEntryId && entry.Category == other.Category &&
+        entry.Url == other.Url && entry.Notes == other.Notes && entry.FreeText == other.FreeText;
 }

@@ -13,12 +13,15 @@ internal static class PasswordVaultSnapshotCodec
         foreach (var entry in entries)
         {
             if (entry.IsDeleted) continue;
+            if (entry.AdditionalWebsites is { Length: > 0 } || entry.AndroidApps is { Length: > 0 } ||
+                entry.AutofillChanges is { Count: > 0 })
+                return 6;
             // Undo and replacement revisions matter even if all current codes appear unused.
             if (entry.BackupCodesReplacedAt.HasValue || entry.BackupCodesModifiedAt.HasValue ||
                 entry.BackupCodeUsageBaseModifiedAt.HasValue ||
                 entry.BackupCodeUses?.Any(use => use is not null) == true)
-                return 5;
-            if (entry.AuthenticatorEntryId is Guid id && id != Guid.Empty) version = 4;
+                version = 5;
+            if (version < 4 && entry.AuthenticatorEntryId is Guid id && id != Guid.Empty) version = 4;
             else if (version < 3 && entry.BackupCodes is { Length: > 0 }) version = 3;
         }
         return version;
@@ -40,7 +43,7 @@ internal static class PasswordVaultSnapshotCodec
             throw new InvalidDataException("Der Passwort-Tresor enthält keinen gültigen Snapshot.");
         if (root.TryGetProperty("schemaVersion", out var version))
         {
-            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (2 or 3 or 4 or 5))
+            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number is not (2 or 3 or 4 or 5 or 6))
                 throw new InvalidDataException("Dieser Passwort-Tresor benötigt eine neuere App-Version.");
             if (entries.ValueKind != JsonValueKind.Object || !entries.TryGetProperty("items", out entries))
                 throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
@@ -51,6 +54,8 @@ internal static class PasswordVaultSnapshotCodec
                     ?? throw new InvalidDataException("Ungültige Einträge im Passwort-Tresor.");
         if (items.Any(entry => entry is null))
             throw new InvalidDataException("Der Passwort-Tresor enthält einen ungültigen Eintrag.");
+        if (RequiredVersion(items) == 6 && (version.ValueKind != JsonValueKind.Number || version.GetInt32() != 6))
+            throw new InvalidDataException("Die Autofill-Zuordnungen benötigen das Tresorformat 6.");
         return new PasswordVaultSnapshotDto
         {
             Entries = items,

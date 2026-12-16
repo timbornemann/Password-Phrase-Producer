@@ -25,10 +25,10 @@ public static class VaultMessages
 public class PasswordVaultService
 {
     private const string VaultFileName = "vault.json.enc";
-    private const string PasswordSaltStorageKey = "PasswordVaultMasterPasswordSalt";
-    private const string PasswordVerifierStorageKey = "PasswordVaultMasterPasswordVerifier";
-    private const string PasswordIterationsStorageKey = "PasswordVaultMasterPasswordIterations";
-    private const string BiometricKeyStorageKey = "PasswordVaultBiometricKey_V2"; // New version for secure storage
+    internal const string PasswordSaltStorageKey = "PasswordVaultMasterPasswordSalt";
+    internal const string PasswordVerifierStorageKey = "PasswordVaultMasterPasswordVerifier";
+    internal const string PasswordIterationsStorageKey = "PasswordVaultMasterPasswordIterations";
+    internal const string BiometricKeyStorageKey = "PasswordVaultBiometricKey_V2";
 
     private const int KeySizeBytes = 32;
     private const int SaltSizeBytes = 16;
@@ -75,6 +75,7 @@ public class PasswordVaultService
     public bool IsUnlocked { get { lock (_keyStateLock) return _encryptionKey is not null; } }
 
     public event EventHandler? Locked;
+    internal event Action? CredentialsChanging;
     internal event Action<IList<PasswordVaultEntry>>? SnapshotSaved;
 
     public async Task<bool> HasMasterPasswordAsync(CancellationToken cancellationToken = default)
@@ -115,6 +116,7 @@ public class PasswordVaultService
             NewPasswordPolicy.Validate(password, nameof(password));
 
             StartupDataGuard.RequireNewStore(_vaultFilePath);
+            CredentialsChanging?.Invoke();
 
             var salt = RandomNumberGenerator.GetBytes(SaltSizeBytes);
             var key = DeriveKey(password, salt, Pbkdf2Iterations);
@@ -209,38 +211,7 @@ public class PasswordVaultService
                     vaultFile.Pbkdf2Iterations.GetValueOrDefault(LegacyPbkdf2Iterations))
                 : null;
 
-            PasswordMetadata? selectedMetadata = null;
-            foreach (var candidate in new[] { storedMetadata, fileMetadata }.OfType<PasswordMetadata>().Distinct())
-            {
-                if (string.IsNullOrEmpty(candidate.Salt) || string.IsNullOrEmpty(candidate.Verifier)) continue;
-                byte[] candidateSalt;
-                byte[] expectedVerifier;
-                try
-                {
-                    candidateSalt = Convert.FromBase64String(candidate.Salt);
-                    expectedVerifier = Convert.FromBase64String(candidate.Verifier);
-                }
-                catch (FormatException) { continue; }
-                if (candidateSalt.Length != SaltSizeBytes || expectedVerifier.Length != 32 ||
-                    candidate.Iterations is < 10_000 or > 1_000_000) continue;
-
-                var candidateKey = DeriveKey(password, candidateSalt, candidate.Iterations);
-                var verifier = CreateVerifier(candidateKey);
-                if (CryptographicOperations.FixedTimeEquals(verifier, expectedVerifier))
-                {
-                    try
-                    {
-                        // The verifier alone is insufficient when a password rotation was interrupted.
-                        if (vaultFile.Cipher.Length > 0)
-                            Array.Clear(DecryptWithKey(vaultFile.Cipher, candidateKey));
-                        key = candidateKey;
-                        selectedMetadata = candidate;
-                        break;
-                    }
-                    catch (CryptographicException) { }
-                }
-                Array.Clear(candidateKey);
-            }
+            key = DeriveVerifiedKey(password, storedMetadata, fileMetadata, vaultFile, out var selectedMetadata);
 
             if (key is null || selectedMetadata is null) return false;
             cancellationToken.ThrowIfCancellationRequested();
@@ -256,6 +227,7 @@ public class PasswordVaultService
             }
             if (storedMetadata != selectedMetadata)
             {
+                CredentialsChanging?.Invoke();
                 await SecureStorage.Default.SetAsync(PasswordSaltStorageKey, selectedMetadata.Salt!).ConfigureAwait(false);
                 await SecureStorage.Default.SetAsync(PasswordVerifierStorageKey, selectedMetadata.Verifier!).ConfigureAwait(false);
                 await SetStoredPbkdf2IterationsAsync(selectedMetadata.Iterations).ConfigureAwait(false);
@@ -347,6 +319,7 @@ public class PasswordVaultService
 
                 try
                 {
+                    CredentialsChanging?.Invoke();
                     await SaveEntriesInternalAsync(entries, cancellationToken, newMetadata, newKey)
                         .ConfigureAwait(false);
                     lock (_keyStateLock)
@@ -428,6 +401,7 @@ public class PasswordVaultService
 
                 if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, actualVerifier))
                 {
+                    CredentialsChanging?.Invoke();
                     SecureStorage.Default.Remove(BiometricKeyStorageKey);
                     return false;
                 }
@@ -440,6 +414,7 @@ public class PasswordVaultService
                 }
                 catch (CryptographicException)
                 {
+                    CredentialsChanging?.Invoke();
                     SecureStorage.Default.Remove(BiometricKeyStorageKey);
                     return false;
                 }
@@ -531,6 +506,7 @@ public class PasswordVaultService
                 throw new InvalidOperationException("Der Passwort Tresor ist gesperrt.");
             }
 
+            CredentialsChanging?.Invoke();
             if (enabled)
             {
                 var key = GetUnlockedKey();
@@ -786,6 +762,11 @@ public class PasswordVaultService
                     : current is null || !string.Equals(entry.Password, current.Password, StringComparison.Ordinal)
                         ? now : PasswordAgePolicy.LastKnownChange(current) ?? now;
                 entry.ModifiedAt = VaultMergeService.NextRevision(current?.ModifiedAt ?? default);
+                AutofillAssignments.SaveEdit(entry, current);
+                // Changing targets alone must not roll back an offline password edit or deletion.
+                if (current is not null && !AutofillAssignments.Equivalent(entry, current) &&
+                    Synchronization.PasswordEntrySetComparer.SameEditableContent(entry, current))
+                    entry.BackupCodeUsageBaseModifiedAt = current.BackupCodeUsageBaseModifiedAt ?? current.ModifiedAt;
                 entry.IsDeleted = false; // Ensure it's not marked as deleted if we update/add it
 
                 if (existingIndex >= 0)
@@ -847,6 +828,9 @@ public class PasswordVaultService
                     entry.BackupCodesModifiedAt = null;
                     entry.BackupCodeUsageBaseModifiedAt = null;
                     entry.AuthenticatorEntryId = null;
+                    entry.AdditionalWebsites = [];
+                    entry.AndroidApps = [];
+                    entry.AutofillChanges.Clear();
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
                     await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 }
@@ -1399,6 +1383,94 @@ public class PasswordVaultService
         return new PasswordMetadata(null, null, iterations);
     }
 
+    private static byte[]? DeriveVerifiedKey(string password, PasswordMetadata storedMetadata,
+        PasswordMetadata? fileMetadata, VaultFileContent vaultFile, out PasswordMetadata? selectedMetadata)
+    {
+        byte[]? key = null;
+        selectedMetadata = null;
+        foreach (var candidate in new[] { storedMetadata, fileMetadata }.OfType<PasswordMetadata>().Distinct())
+        {
+            if (string.IsNullOrEmpty(candidate.Salt) || string.IsNullOrEmpty(candidate.Verifier)) continue;
+            byte[] candidateSalt;
+            byte[] expectedVerifier;
+            try
+            {
+                candidateSalt = Convert.FromBase64String(candidate.Salt);
+                expectedVerifier = Convert.FromBase64String(candidate.Verifier);
+            }
+            catch (FormatException) { continue; }
+            if (candidateSalt.Length != SaltSizeBytes || expectedVerifier.Length != 32 ||
+                candidate.Iterations is < 10_000 or > 1_000_000) continue;
+
+            var candidateKey = DeriveKey(password, candidateSalt, candidate.Iterations);
+            var verifier = CreateVerifier(candidateKey);
+            if (CryptographicOperations.FixedTimeEquals(verifier, expectedVerifier))
+            {
+                try
+                {
+                    // The verifier alone is insufficient when a password rotation was interrupted.
+                    if (vaultFile.Cipher.Length > 0)
+                        Array.Clear(DecryptWithKey(vaultFile.Cipher, candidateKey));
+                    key = candidateKey;
+                    selectedMetadata = candidate;
+                    break;
+                }
+                catch (CryptographicException) { }
+            }
+            Array.Clear(candidateKey);
+        }
+        return key;
+    }
+
+    internal async Task<byte[]?> VerifyForAutofillAsync(byte[] appKey, string password, CancellationToken token)
+    {
+        var vault = await ReadAutofillFileAsync(appKey, token).ConfigureAwait(false);
+        var stored = new PasswordMetadata(
+            await SecureStorage.Default.GetAsync(PasswordSaltStorageKey).ConfigureAwait(false),
+            await SecureStorage.Default.GetAsync(PasswordVerifierStorageKey).ConfigureAwait(false),
+            await GetStoredPbkdf2IterationsAsync().ConfigureAwait(false));
+        var file = new PasswordMetadata(vault.PasswordSalt, vault.PasswordVerifier,
+            vault.Pbkdf2Iterations.GetValueOrDefault(LegacyPbkdf2Iterations));
+        if (string.IsNullOrEmpty(stored.Salt) && string.IsNullOrEmpty(file.Salt))
+            throw new InvalidOperationException("Bitte richte zuerst den Passworttresor ein.");
+        return DeriveVerifiedKey(password, stored, file, vault, out _);
+    }
+
+    private async Task<VaultFileContent> ReadAutofillFileAsync(byte[] appKey, CancellationToken token)
+    {
+        if (!File.Exists(_vaultFilePath)) return VaultFileContent.Empty;
+        var raw = await SecureFileService.ReadWithTemporaryKeyAsync(_vaultFilePath, appKey, token).ConfigureAwait(false);
+        if (raw.Length == 0) throw new InvalidDataException("Leere Tresordatei.");
+        return ParseVaultFile(raw);
+    }
+
+    internal async Task<List<PasswordVaultEntry>> ReadForAutofillAsync(byte[] appKey, byte[] key, CancellationToken token)
+    {
+        await _syncLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var file = await ReadAutofillFileAsync(appKey, token).ConfigureAwait(false);
+            if (file.Cipher.Length == 0) return [];
+            var plaintext = DecryptWithKey(file.Cipher, key);
+            try
+            {
+                var entries = PasswordVaultSnapshotCodec.Read(plaintext, _jsonOptions).Entries;
+                var results = new List<PasswordVaultEntry>();
+                foreach (var dto in entries.Where(e => !e.IsDeleted))
+                {
+                    // Autofill never exposes notes, backup codes or password history.
+                    dto.PendingPassword = dto.PreviousPassword = dto.Notes = dto.FreeText = string.Empty;
+                    dto.BackupCodes = [];
+                    dto.BackupCodeUses = [];
+                    results.Add(dto.ToModel());
+                }
+                return results;
+            }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
+        }
+        finally { _syncLock.Release(); }
+    }
+
     private sealed record PasswordMetadata(string? Salt, string? Verifier, int Iterations);
 
     private async Task UpdatePasswordMetadataAsync(VaultFileContent content)
@@ -1408,6 +1480,7 @@ public class PasswordVaultService
             return;
         }
 
+        CredentialsChanging?.Invoke();
         await SecureStorage.Default.SetAsync(PasswordSaltStorageKey, content.PasswordSalt).ConfigureAwait(false);
         await SecureStorage.Default.SetAsync(PasswordVerifierStorageKey, content.PasswordVerifier).ConfigureAwait(false);
         var iterations = content.Pbkdf2Iterations.HasValue && content.Pbkdf2Iterations.Value > 0
@@ -1631,6 +1704,7 @@ public class PasswordVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                CredentialsChanging?.Invoke();
                 Lock();
 
                 if (await _secureFileService.ExistsAsync(_vaultFilePath))

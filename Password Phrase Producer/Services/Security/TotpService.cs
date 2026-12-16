@@ -69,6 +69,60 @@ public class TotpService
         }
     }
 
+    // Autofill holds no regular session. Read only the current authenticated snapshot,
+    // without updating the deletion index, synchronizing or exposing unrelated secrets.
+    internal async Task<List<TotpEntry>> ReadForAutofillAsync(byte[] key, HashSet<Guid> linked, CancellationToken token)
+    {
+        await _syncLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (!File.Exists(_totpFilePath) || linked.Count == 0) return [];
+            var ciphertext = await File.ReadAllBytesAsync(_totpFilePath, token).ConfigureAwait(false);
+            var plaintext = TotpEncryptionService.DecryptWithKey(ciphertext, key);
+            try
+            {
+                using var secrets = new ScopedSecrets();
+                var options = new JsonSerializerOptions(_jsonOptions) { Converters = { secrets } };
+                using var document = JsonDocument.Parse(plaintext);
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries) ||
+                    entries.ValueKind != JsonValueKind.Array)
+                    throw new InvalidDataException("Ungültige Authenticator-Datei.");
+                // Identify duplicates before filtering. A deleted or broken copy
+                // makes its ID ambiguous even when another copy is valid.
+                var candidates = new Dictionary<Guid, JsonElement>();
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("id", out var identifier) ||
+                        identifier.ValueKind != JsonValueKind.String || !identifier.TryGetGuid(out var id) ||
+                        id == Guid.Empty || !linked.Contains(id)) continue;
+                    if (!candidates.TryAdd(id, entry)) candidates[id] = default;
+                }
+                var result = new List<TotpEntry>();
+                foreach (var entry in candidates.Values)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (entry.ValueKind == JsonValueKind.Undefined) continue;
+                    try
+                    {
+                        if (entry.Deserialize<TotpEntryDto>(options) is { IsDeleted: false } dto)
+                            result.Add(dto.ToModel());
+                    }
+                    catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException)
+                    {
+                        // Keep incomplete legacy entries out of Autofill without
+                        // denying access to unrelated valid accounts.
+                    }
+                }
+                // Transfer a private copy to the short-lived autofill result.
+                foreach (var item in result) item.Secret = item.Secret!.ToArray();
+                return result;
+            }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
+        }
+        finally { _syncLock.Release(); }
+    }
+
     private async Task<bool> ReadScopedEntriesAsync(byte[]? plaintext, byte[]? ciphertext, long generation,
         Action<IReadOnlyList<TotpEntry>> read, CancellationToken cancellationToken)
     {

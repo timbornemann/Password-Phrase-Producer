@@ -20,6 +20,8 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
     private DateTimeOffset? _backupCodesModifiedAt;
     private DateTimeOffset? _backupCodeUsageBaseModifiedAt;
     private Guid? _authenticatorEntryId;
+    private string[] _additionalWebsites = [];
+    private AndroidAppBinding[] _androidApps = [];
     private string _category = string.Empty;
     private string _url = string.Empty;
     private string _notes = string.Empty;
@@ -106,8 +108,8 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
         set => SetProperty(ref _backupCodesModifiedAt, value);
     }
 
-    // Keep the content revision separate while only the use of a code changes.
-    // An offline mark must not undo a password change on another device.
+    // Keep the content revision separate for code usage and autofill edits.
+    // The persisted field name is retained for compatibility with schema 5.
     public DateTimeOffset? BackupCodeUsageBaseModifiedAt
     {
         get => _backupCodeUsageBaseModifiedAt;
@@ -173,6 +175,21 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
         get => _authenticatorEntryId;
         set => SetProperty(ref _authenticatorEntryId, value == Guid.Empty ? null : value);
     }
+
+    public string[] AdditionalWebsites
+    {
+        get => _additionalWebsites;
+        set => SetProperty(ref _additionalWebsites, value ?? []);
+    }
+
+    public AndroidAppBinding[] AndroidApps
+    {
+        get => _androidApps;
+        set => SetProperty(ref _androidApps, value ?? []);
+    }
+
+    // Keep an explicit removal distinguishable from a pre-autofill copy of this entry.
+    internal Dictionary<string, DateTimeOffset> AutofillChanges { get; set; } = new(StringComparer.Ordinal);
 
     public string Category
     {
@@ -253,6 +270,9 @@ public class PasswordVaultEntry : INotifyPropertyChanged, IIdentifiable, ITimest
             BackupCodesModifiedAt = IsDeleted ? null : BackupCodesModifiedAt,
             BackupCodeUsageBaseModifiedAt = IsDeleted ? null : BackupCodeUsageBaseModifiedAt,
             AuthenticatorEntryId = IsDeleted ? null : AuthenticatorEntryId,
+            AdditionalWebsites = IsDeleted ? [] : [.. AdditionalWebsites],
+            AndroidApps = IsDeleted ? [] : AndroidApps.Select(AndroidAppBinding.Copy).ToArray(),
+            AutofillChanges = IsDeleted ? new() : new(AutofillChanges, StringComparer.Ordinal),
             Category = Category,
             Url = Url,
             Notes = Notes,

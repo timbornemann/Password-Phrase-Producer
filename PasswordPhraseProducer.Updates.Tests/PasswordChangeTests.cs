@@ -155,7 +155,7 @@ public sealed class PasswordChangeWorkflowTests
         Assert.Empty(old.PreviousPassword);
         Assert.Null(old.AuthenticatorEntryId);
         Assert.Throws<InvalidDataException>(() =>
-            PasswordVaultSnapshotCodec.Read("""{"schemaVersion":6,"entries":{"items":[]}}"""u8.ToArray(), Options));
+            PasswordVaultSnapshotCodec.Read("""{"schemaVersion":7,"entries":{"items":[]}}"""u8.ToArray(), Options));
         foreach (var json in new[] { "{}", "{\"entries\":null}", "{\"entries\":[null]}", "{\"schemaVersion\":3,\"entries\":[]}", "{\"schemaVersion\":2,\"entries\":[]}" })
             Assert.Throws<InvalidDataException>(() => PasswordVaultSnapshotCodec.Read(Encoding.UTF8.GetBytes(json), Options));
     }
@@ -613,6 +613,7 @@ public sealed class PasswordChangeIntegrationTests
     [InlineData(3, 2)]
     [InlineData(4, 3)]
     [InlineData(5, 4)]
+    [InlineData(6, 5)]
     public async Task SyncRejectsDowngradedFormatBeforeRewriting(int version, int downgraded)
     {
         using var f = await Fixture.CreateAsync();
@@ -620,6 +621,7 @@ public sealed class PasswordChangeIntegrationTests
         var entry = new PasswordVaultEntry { BackupCodes = ["0001-AB"] };
         if (version == 4) entry.AuthenticatorEntryId = Guid.NewGuid();
         if (version == 5) entry.BackupCodeUses = [new BackupCodeUse(entry.ModifiedAt, null)];
+        if (version == 6) entry.AdditionalWebsites = ["https://signin.example.org"];
         await f.Sync.SyncPasswordVaultAsync(new List<PasswordVaultEntry> { entry });
         using var stream = await f.Files.OpenReadAsync("shared");
         var file = JsonSerializer.Deserialize<SyncModels.ExternalVaultFile>(await SyncFileReader.ReadJsonAsync(stream), Options)!;
@@ -631,6 +633,47 @@ public sealed class PasswordChangeIntegrationTests
             f.Sync.SyncDataVaultAsync(new List<PasswordVaultEntry> { new() { FreeText = "note" } }));
         using var after = await f.Files.OpenReadAsync("shared");
         Assert.Equal(modified, ((MemoryStream)after).ToArray());
+    }
+
+    [Fact]
+    public async Task AutofillAssignmentsSurviveOtherVaultWritesAndExplicitRemovalSurvivesLegacyImport()
+    {
+        using var f = await Fixture.CreateAsync();
+        var vault = await f.CreateVaultAsync("device", "master");
+        await f.Sync.ConfigureAsync("shared", "file password");
+        var original = await vault.AddOrUpdateEntryAsync(new PasswordVaultEntry { Password = "current" });
+        var edit = original.Clone();
+        edit.AdditionalWebsites = ["https://signin.example.org:8443"];
+        edit.AndroidApps = [new("org.example.client", [new string('A', 64)])];
+        var assigned = await vault.AddOrUpdateEntryAsync(edit, expectedModifiedAt: original.ModifiedAt);
+        Assert.Equal(original.ModifiedAt, assigned.BackupCodeUsageBaseModifiedAt);
+        await f.Sync.SyncDataVaultAsync(new List<PasswordVaultEntry> { new() { FreeText = "note" } });
+        using (var stream = await f.Files.OpenReadAsync("shared"))
+        {
+            var json = await SyncFileReader.ReadJsonAsync(stream);
+            Assert.DoesNotContain(edit.AdditionalWebsites[0], json);
+            Assert.DoesNotContain(edit.AndroidApps[0].PackageName, json);
+            Assert.Equal(6, JsonSerializer.Deserialize<SyncModels.ExternalVaultFile>(json, Options)!.Header.Version);
+        }
+        var remote = Assert.Single((await f.Sync.GetMergedPasswordVaultReadOnlyAsync([])).MergedEntries);
+        Assert.True(AutofillAssignments.Equivalent(assigned, remote));
+        vault.Lock();
+        Assert.True(await vault.UnlockWithoutSyncAsync("master"));
+        var reopened = Assert.Single(await vault.GetEntriesAsync());
+        Assert.True(AutofillAssignments.Equivalent(assigned, reopened));
+        reopened.AdditionalWebsites = [];
+        reopened.AndroidApps = [];
+        var removed = await vault.AddOrUpdateEntryAsync(reopened, expectedModifiedAt: reopened.ModifiedAt);
+        await vault.MergeEntriesAsync([original, remote]);
+        var updated = Assert.Single(await vault.GetEntriesAsync());
+        Assert.Empty(updated.AdditionalWebsites);
+        Assert.Empty(updated.AndroidApps);
+        Assert.True(AutofillAssignments.Equivalent(removed, updated));
+        Assert.Equal(6, PasswordVaultSnapshotCodec.RequiredVersion([PasswordVaultEntryDto.FromModel(updated)]));
+        await vault.DeleteEntryAsync(updated.Id);
+        var deleted = Assert.Single((await f.Sync.GetMergedPasswordVaultReadOnlyAsync([])).MergedEntries);
+        Assert.True(deleted.IsDeleted);
+        Assert.Empty(deleted.AutofillChanges);
     }
 
     [Fact]
@@ -703,7 +746,11 @@ public sealed class PasswordChangeIntegrationTests
         var sender = await f.CreateVaultAsync("sender", "sender master");
         var linkId = Guid.NewGuid();
         var entry = await sender.AddOrUpdateEntryAsync(new PasswordVaultEntry
-            { Label = "shared", Password = "first", BackupCodes = ["original"], AuthenticatorEntryId = linkId });
+            {
+                Label = "shared", Password = "first", BackupCodes = ["original"], AuthenticatorEntryId = linkId,
+                AdditionalWebsites = ["https://signin.example.org:8443"],
+                AndroidApps = [new("org.example.client", [new string('B', 64), new string('A', 64)])]
+            });
         entry = await sender.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "current"), expectedModifiedAt: entry.ModifiedAt);
         entry = await sender.ApplyPasswordChangeAsync(entry.Id, entry.ModifiedAt, PasswordChangeAction.Confirm);
         entry = await sender.AddOrUpdateEntryAsync(PasswordChangeWorkflow.WithCandidate(entry, "pending"), expectedModifiedAt: entry.ModifiedAt);
@@ -727,6 +774,8 @@ public sealed class PasswordChangeIntegrationTests
         var backup = JsonSerializer.SerializeToUtf8Bytes(full, Options);
         Assert.DoesNotContain("0001-AB", Encoding.UTF8.GetString(backup));
         Assert.DoesNotContain(linkId.ToString(), Encoding.UTF8.GetString(backup));
+        Assert.DoesNotContain(entry.AdditionalWebsites[0], Encoding.UTF8.GetString(backup));
+        Assert.DoesNotContain(entry.AndroidApps[0].PackageName, Encoding.UTF8.GetString(backup));
         var address = LocalTransferAddresses.Find().First();
         await using var transfer = LocalTransferProtocol.StartSend(address, phrase, backup, () => Task.FromResult(true));
         var received = await LocalTransferProtocol.ReceiveAsync(transfer.Ticket);
@@ -746,6 +795,9 @@ public sealed class PasswordChangeIntegrationTests
                 localOld.BackupCodesModifiedAt = null;
                 localOld.BackupCodeUsageBaseModifiedAt = null;
                 localOld.AuthenticatorEntryId = null;
+                localOld.AdditionalWebsites = [];
+                localOld.AndroidApps = [];
+                localOld.AutofillChanges.Clear();
                 localOld.ModifiedAt = entry.ModifiedAt.AddDays(-1);
                 await receiver.MergeEntriesAsync([localOld, deleted]);
             }
@@ -762,6 +814,7 @@ public sealed class PasswordChangeIntegrationTests
             Assert.Equal(entry.BackupCodesModifiedAt, actual.BackupCodesModifiedAt);
             Assert.Equal(entry.BackupCodeUsageBaseModifiedAt, actual.BackupCodeUsageBaseModifiedAt);
             Assert.Equal(linkId, actual.AuthenticatorEntryId);
+            Assert.True(AutofillAssignments.Equivalent(entry, actual));
             Assert.Equal(entry.PasswordChangedAt, actual.PasswordChangedAt);
             receiver.Lock();
             Assert.False(await receiver.UnlockWithoutSyncAsync("sender master"));

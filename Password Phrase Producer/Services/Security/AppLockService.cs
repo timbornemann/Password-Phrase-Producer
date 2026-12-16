@@ -25,7 +25,7 @@ public interface IAppLockService
 
 public class AppLockService : IAppLockService
 {
-    private const string AppLockStorageKey = "AppLockMetadata_V1";
+    internal const string AppLockStorageKey = "AppLockMetadata_V1";
     private const int AuthTagLength = 16;
     private const int KeySize = 32; // 256 bits
     private const int NonceSize = 12; // 96 bits
@@ -42,6 +42,7 @@ public class AppLockService : IAppLockService
 
     public bool IsUnlocked { get { lock (_keyStateLock) return _masterKey != null; } }
     public event Action? Locked;
+    internal event Action? CredentialsChanging;
 
     public AppLockService(IBiometricAuthenticationService biometricService, IUnlockAttemptGate? attemptGate = null)
     {
@@ -195,34 +196,48 @@ public class AppLockService : IAppLockService
 
     private async Task<bool> VerifyPasswordCoreAsync(string password)
     {
-        if (string.IsNullOrWhiteSpace(password)) return false;
         await LoadMetadataIfNeededAsync().ConfigureAwait(false);
-        if (_cachedMetadata is null) return false;
+        var key = UnwrapPassword(_cachedMetadata, password);
+        if (key is null) return false;
+        CryptographicOperations.ZeroMemory(key);
+        return true;
+    }
 
+    // The caller must go through the shared attempt gate before using this result.
+    internal static byte[]? UnwrapForAutofill(string metadata, string password)
+        => UnwrapPassword(JsonSerializer.Deserialize<AppLockMetadata>(metadata), password);
+
+    internal static bool HasBiometricWrapper(string metadata)
+        => JsonSerializer.Deserialize<AppLockMetadata>(metadata) is
+            { BiometricEncryptedMasterKey.Length: > 0, MasterKeyVerifier.Length: > 0 };
+
+    private static byte[]? UnwrapPassword(AppLockMetadata? metadata, string password)
+    {
+        if (metadata is null || string.IsNullOrWhiteSpace(password)) return null;
         byte[]? kek = null;
-        byte[]? masterKey = null;
         try
         {
-            var salt = Convert.FromBase64String(_cachedMetadata.Salt);
-            var expectedVerifier = Convert.FromBase64String(_cachedMetadata.Verifier);
+            var salt = Convert.FromBase64String(metadata.Salt);
+            var expectedVerifier = Convert.FromBase64String(metadata.Verifier);
             if (salt.Length != 16 || expectedVerifier.Length != 32 ||
-                _cachedMetadata.Iterations is < 10_000 or > 1_000_000) return false;
+                metadata.Iterations is < 10_000 or > 1_000_000) return null;
 
-            kek = DeriveKeyBytes(password, salt, _cachedMetadata.Iterations);
+            kek = DeriveKeyBytes(password, salt, metadata.Iterations);
             var actualVerifier = CreateVerifier(kek);
-            if (!CryptographicOperations.FixedTimeEquals(actualVerifier, expectedVerifier)) return false;
+            if (!CryptographicOperations.FixedTimeEquals(actualVerifier, expectedVerifier)) return null;
 
-            masterKey = DecryptAesGcm(Convert.FromBase64String(_cachedMetadata.EncryptedMasterKey), kek);
-            return masterKey.Length == KeySize;
+            var key = DecryptAesGcm(Convert.FromBase64String(metadata.EncryptedMasterKey), kek);
+            if (key.Length == KeySize) return key;
+            CryptographicOperations.ZeroMemory(key);
+            return null;
         }
         catch (Exception ex) when (ex is FormatException or CryptographicException or InvalidDataException or ArgumentException)
         {
-            return false;
+            return null;
         }
         finally
         {
             if (kek is not null) CryptographicOperations.ZeroMemory(kek);
-            if (masterKey is not null) CryptographicOperations.ZeroMemory(masterKey);
         }
     }
 
@@ -336,6 +351,7 @@ public class AppLockService : IAppLockService
                 };
 
                 ThrowIfLockedSince(generation);
+                CredentialsChanging?.Invoke();
                 await SecureStorage.Default.SetAsync(AppLockStorageKey, JsonSerializer.Serialize(metadata)).ConfigureAwait(false);
                 await _attemptGate.ResetAsync(ProtectedAccess.App).ConfigureAwait(false);
                 _cachedMetadata = metadata;
@@ -444,6 +460,7 @@ public class AppLockService : IAppLockService
                     };
 
                     ThrowIfLockedSince(generation);
+                    CredentialsChanging?.Invoke();
                     await SecureStorage.Default.SetAsync(AppLockStorageKey, JsonSerializer.Serialize(newMetadata)).ConfigureAwait(false);
                     _cachedMetadata = newMetadata;
                     lock (_keyStateLock)
@@ -523,6 +540,7 @@ public class AppLockService : IAppLockService
 
             var json = JsonSerializer.Serialize(updatedMetadata);
             ThrowIfLockedSince(generation);
+            CredentialsChanging?.Invoke();
             await SecureStorage.Default.SetAsync(AppLockStorageKey, json).ConfigureAwait(false);
             _cachedMetadata = updatedMetadata;
         }

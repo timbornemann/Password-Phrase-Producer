@@ -69,11 +69,11 @@ public class VaultMergeService
         var other = takeRemote ? local : remote;
         if (winner.IsDeleted || other.IsDeleted) return takeRemote ? incoming : current;
 
-        var merged = MergeBackupCodes(winner, other);
+        var merged = MergeIndependentChanges(winner, other);
         return (T)(object)merged;
     }
 
-    private static PasswordVaultEntry MergeBackupCodes(PasswordVaultEntry winner, PasswordVaultEntry other)
+    private static PasswordVaultEntry MergeIndependentChanges(PasswordVaultEntry winner, PasswordVaultEntry other)
     {
         // A replacement retires the whole old list, even if a provider reuses a value.
         var differentLists = winner.BackupCodesReplacedAt != other.BackupCodesReplacedAt;
@@ -107,6 +107,11 @@ public class VaultMergeService
             }
         }
 
+        if (AutofillAssignments.Merge(winner, other) is { } assignments)
+        {
+            merged ??= winner.Clone();
+            assignments.CopyTo(merged);
+        }
         if (merged is null) return winner;
         // Make a distinct, deterministic revision for a combined result. Replaying
         // either input then leaves this revision untouched.

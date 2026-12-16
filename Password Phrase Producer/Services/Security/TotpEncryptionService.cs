@@ -11,9 +11,9 @@ namespace Password_Phrase_Producer.Services.Security;
 /// </summary>
 public class TotpEncryptionService
 {
-    private const string KeyFileName = "totp.key";
+    internal const string KeyFileName = "totp.key";
     private const string DataFileName = "totp_data.json.enc";
-    private const string BiometricKeyStorageKey = "TotpBiometricKey_V1";
+    internal const string BiometricKeyStorageKey = "TotpBiometricKey_V1";
     private static readonly byte[] KeyFileHeader = { (byte)'T', (byte)'O', (byte)'T', (byte)'P', 0x01 };
     private const int NonceLength = 12;
     private const int TagLength = 16;
@@ -36,6 +36,7 @@ public class TotpEncryptionService
 
     public bool IsUnlocked { get { lock (_keyStateLock) return _isUnlocked; } }
     internal ISecureFileService SecureFiles => _secureFileService;
+    internal event Action? CredentialsChanging;
 
     /// <summary>
     /// True when a password (previously called PIN) has been configured.
@@ -97,6 +98,7 @@ public class TotpEncryptionService
             StartupDataGuard.RequireNewStore(_dataFilePath);
 
             // A new store must never inherit biometric access from a deleted one.
+            CredentialsChanging?.Invoke();
             SecureStorage.Default.Remove(BiometricKeyStorageKey);
 
             // Generate a new master key
@@ -224,6 +226,83 @@ public class TotpEncryptionService
         }
     }
 
+    private static async Task<byte[]?> UnwrapPasswordAsync(byte[] encryptedMasterKey, string password, LinkSnapshot? snapshot)
+    {
+        byte[]? decryptedKey;
+        if (TotpKeyFileFormat.IsV2(encryptedMasterKey))
+        {
+            if (!TotpKeyFileFormat.TryDecrypt(encryptedMasterKey, password, out decryptedKey))
+                return null;
+        }
+        else
+        {
+            // Read-only compatibility with key files created before V2.
+            var saltBase64 = await SecureStorage.Default.GetAsync(PasswordSaltStorageKey);
+            var verifierBase64 = await SecureStorage.Default.GetAsync(PasswordVerifierStorageKey);
+            var iterationsStr = await SecureStorage.Default.GetAsync(PasswordIterationsStorageKey);
+            if (string.IsNullOrEmpty(saltBase64) || string.IsNullOrEmpty(verifierBase64))
+                return null;
+
+            var salt = Convert.FromBase64String(saltBase64);
+            snapshot?.TemporaryBuffers.Add(salt);
+            var expectedVerifier = Convert.FromBase64String(verifierBase64);
+            snapshot?.TemporaryBuffers.Add(expectedVerifier);
+            if (salt.Length != SaltSizeBytes || expectedVerifier.Length != 32)
+                return null;
+            if (!int.TryParse(iterationsStr, out var iterations))
+                iterations = Pbkdf2Iterations;
+            if (iterations is < 10_000 or > 1_000_000)
+                return null;
+
+            var passwordDerivedKey = DeriveKeyFromPassword(password, salt, iterations);
+            try
+            {
+                var actualVerifier = CreateVerifier(passwordDerivedKey);
+                snapshot?.TemporaryBuffers.Add(actualVerifier);
+                if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, actualVerifier))
+                    return null;
+                decryptedKey = DecryptWithKey(encryptedMasterKey, passwordDerivedKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(passwordDerivedKey);
+            }
+        }
+        return decryptedKey;
+    }
+
+    internal async Task<byte[]?> ReadAutofillKeyAsync(byte[] appKey, string? password, byte[]? biometricKey,
+        bool requireBinding, CancellationToken token)
+    {
+        if (!await HasPasswordAsync().ConfigureAwait(false))
+            throw new InvalidOperationException("Bitte richte zuerst den Authenticator ein.");
+        var file = await SecureFileService.ReadWithTemporaryKeyAsync(_keyFilePath, appKey, token).ConfigureAwait(false);
+        try
+        {
+            var key = password is null ? biometricKey?.ToArray()
+                : await UnwrapPasswordAsync(file, password, null).ConfigureAwait(false);
+            if (key is null) return null;
+            try
+            {
+                if (key.Length != 32) throw new InvalidDataException("Ungültiger Authenticator-Schlüssel.");
+                if (requireBinding)
+                {
+                    var stored = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
+                    if (!TotpBiometricKeyRecord.TryParse(stored, out var record) || record is null ||
+                        !record.MatchesKeyFile(file) || !record.MatchesMasterKey(key))
+                        throw new InvalidOperationException("Bitte richte die Biometrie für den Authenticator erneut ein.");
+                }
+                return key;
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(key);
+                throw;
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(file); }
+    }
+
     private async Task<bool> UnlockWithPasswordCoreAsync(string password, long generation,
         CancellationToken cancellationToken = default, LinkSnapshot? snapshot = null)
     {
@@ -239,46 +318,7 @@ public class TotpEncryptionService
             {
                 var encryptedMasterKey = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken);
                 snapshot?.TemporaryBuffers.Add(encryptedMasterKey);
-                byte[]? decryptedKey;
-                if (TotpKeyFileFormat.IsV2(encryptedMasterKey))
-                {
-                    if (!TotpKeyFileFormat.TryDecrypt(encryptedMasterKey, password, out decryptedKey))
-                        return false;
-                }
-                else
-                {
-                    // Read-only compatibility with key files created before V2.
-                    var saltBase64 = await SecureStorage.Default.GetAsync(PasswordSaltStorageKey);
-                    var verifierBase64 = await SecureStorage.Default.GetAsync(PasswordVerifierStorageKey);
-                    var iterationsStr = await SecureStorage.Default.GetAsync(PasswordIterationsStorageKey);
-                    if (string.IsNullOrEmpty(saltBase64) || string.IsNullOrEmpty(verifierBase64))
-                        return false;
-
-                    var salt = Convert.FromBase64String(saltBase64);
-                    snapshot?.TemporaryBuffers.Add(salt);
-                    var expectedVerifier = Convert.FromBase64String(verifierBase64);
-                    snapshot?.TemporaryBuffers.Add(expectedVerifier);
-                    if (salt.Length != SaltSizeBytes || expectedVerifier.Length != 32)
-                        return false;
-                    if (!int.TryParse(iterationsStr, out var iterations))
-                        iterations = Pbkdf2Iterations;
-                    if (iterations is < 10_000 or > 1_000_000)
-                        return false;
-
-                    var passwordDerivedKey = DeriveKeyFromPassword(password, salt, iterations);
-                    try
-                    {
-                        var actualVerifier = CreateVerifier(passwordDerivedKey);
-                        snapshot?.TemporaryBuffers.Add(actualVerifier);
-                        if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, actualVerifier))
-                            return false;
-                        decryptedKey = DecryptWithKey(encryptedMasterKey, passwordDerivedKey);
-                    }
-                    finally
-                    {
-                        CryptographicOperations.ZeroMemory(passwordDerivedKey);
-                    }
-                }
+                var decryptedKey = await UnwrapPasswordAsync(encryptedMasterKey, password, snapshot).ConfigureAwait(false);
 
                 if (decryptedKey is null || decryptedKey.Length != 32)
                 {
@@ -399,6 +439,7 @@ public class TotpEncryptionService
         {
             if (!enabled)
             {
+                CredentialsChanging?.Invoke();
                 SecureStorage.Default.Remove(BiometricKeyStorageKey);
                 return;
             }
@@ -424,6 +465,7 @@ public class TotpEncryptionService
                 var encrypted = await _biometricService.EncryptAsync(key, cancellationToken).ConfigureAwait(false);
                 var record = TotpBiometricKeyRecord.Create(encrypted, keyFile, key);
                 EnsureStillUnlocked(key, generation);
+                CredentialsChanging?.Invoke();
                 await SecureStorage.Default.SetAsync(BiometricKeyStorageKey, record.Serialize()).ConfigureAwait(false);
                 try { EnsureStillUnlocked(key, generation); }
                 catch
@@ -471,6 +513,7 @@ public class TotpEncryptionService
                     biometricRecord = record;
             }
             finally { CryptographicOperations.ZeroMemory(masterKey); }
+            CredentialsChanging?.Invoke();
             await _secureFileService.WriteAllBytesAsync(_keyFilePath, encryptedMasterKey);
             if (biometricRecord is not null)
             {
@@ -533,6 +576,7 @@ public class TotpEncryptionService
         try
         {
             // Lock first
+            CredentialsChanging?.Invoke();
             Lock();
 
             _secureFileService.Delete(_keyFilePath);
@@ -655,7 +699,7 @@ public class TotpEncryptionService
         return result;
     }
 
-    private static byte[] DecryptWithKey(byte[] data, byte[] key)
+    internal static byte[] DecryptWithKey(byte[] data, byte[] key)
     {
         if (HasKeyFileHeader(data))
         {

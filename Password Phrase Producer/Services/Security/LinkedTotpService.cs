@@ -194,7 +194,7 @@ internal sealed class LinkedTotpService
         _vault.IsUnlocked && !entry.IsDeleted && _grants.TryGetValue(entry.Id, out var grant)
         && grant.AccountId == entry.AuthenticatorEntryId ? grant : null;
 
-    private static bool IsUsable(TotpEntry entry) =>
+    internal static bool IsUsable(TotpEntry entry) =>
         !entry.IsDeleted && entry.Id != Guid.Empty && entry.Secret is { Length: > 0 } &&
         entry.Period is >= 1 and <= 3600 && entry.Digits is >= 6 and <= 10 && Enum.IsDefined(entry.Algorithm);
 
@@ -242,7 +242,7 @@ internal sealed class LinkedTotpService
 
     // Avoid a second long-lived key copy in the OTP library. The provider owns
     // the one buffer which we can erase as soon as the grant ends.
-    private sealed class Grant : IKeyProvider, IDisposable
+    internal sealed class Grant : IKeyProvider, IDisposable
     {
         private readonly byte[] _key;
         private readonly Totp _totp;

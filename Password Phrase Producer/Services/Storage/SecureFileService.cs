@@ -87,6 +87,14 @@ public class SecureFileService : ISecureFileService
         }
     }
 
+    // A one-shot reader never publishes its key through the normal app session.
+    internal static async Task<byte[]> ReadWithTemporaryKeyAsync(string path, byte[] key, CancellationToken token)
+    {
+        using var operation = AppDataOperations.Shared.BeginOperation();
+        var content = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+        return Decrypt(content, key);
+    }
+
     public Task<bool> ExistsAsync(string path)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();

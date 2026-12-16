@@ -618,6 +618,8 @@ public class SynchronizationService : ISynchronizationService
                 content.PasswordVault.Any(entry => entry is null) || content.DataVault.Any(entry => entry is null) ||
                 content.Authenticator.Any(entry => entry is null))
                 throw new InvalidDataException("Sync file content is incomplete.");
+            if (file.Header.Version < 6 && PasswordVaultSnapshotCodec.RequiredVersion(content.PasswordVault) == 6)
+                throw new InvalidDataException("Die Autofill-Zuordnungen benötigen das Sync-Format 6.");
             return (file.Header, content);
         }
         finally
@@ -642,7 +644,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header is null || header.Version is not (1 or 2 or 3 or 4 or 5) || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header is null || header.Version is not (1 or 2 or 3 or 4 or 5 or 6) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }
@@ -704,6 +706,7 @@ public class SynchronizationService : ISynchronizationService
         3 => "PPP-Sync-v3"u8,
         4 => "PPP-Sync-v4"u8,
         5 => "PPP-Sync-v5"u8,
+        6 => "PPP-Sync-v6"u8,
         _ => throw new InvalidDataException("Unbekannte Sync-Version.")
     };
 
