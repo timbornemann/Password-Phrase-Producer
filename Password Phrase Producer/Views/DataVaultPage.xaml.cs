@@ -723,7 +723,7 @@ public partial class DataVaultPage : ContentPage
             await navigation.PushModalAsync(promptPage);
             var result = await promptPage.WaitForResultAsync();
 
-            if (navigation.ModalStack.Contains(promptPage))
+            if (navigation.ModalStack.LastOrDefault() == promptPage)
             {
                 await navigation.PopModalAsync();
             }

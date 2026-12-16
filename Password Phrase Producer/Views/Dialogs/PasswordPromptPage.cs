@@ -22,7 +22,8 @@ public sealed class PasswordPromptPage : ContentPage
     private static readonly Color TextTertiary = Color.FromArgb("#9EAAB5");
     private static readonly Color TextPlaceholder = Color.FromArgb("#8797A4");
 
-    private readonly TaskCompletionSource<string?> _taskCompletionSource = new();
+    private readonly TaskCompletionSource<string?> _taskCompletionSource =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Entry _passwordEntry;
 
     public PasswordPromptPage(string title, string message, string acceptButtonText, string cancelButtonText,
@@ -71,6 +72,8 @@ public sealed class PasswordPromptPage : ContentPage
             TextColor = TextPrimary,
             BackgroundColor = BackgroundInput,
             IsPassword = true,
+            IsSpellCheckEnabled = false,
+            IsTextPredictionEnabled = false,
             Keyboard = Keyboard.Text,
             HorizontalOptions = LayoutOptions.Fill,
             HeightRequest = 40,
@@ -169,12 +172,9 @@ public sealed class PasswordPromptPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
-        if (!_taskCompletionSource.Task.IsCompleted)
-        {
-            _taskCompletionSource.TrySetResult(null);
-        }
-
-        return base.OnBackButtonPressed();
+        // The caller owns the modal stack and will dismiss this prompt exactly once.
+        Complete(null);
+        return true;
     }
 
     private void Complete(string? result)

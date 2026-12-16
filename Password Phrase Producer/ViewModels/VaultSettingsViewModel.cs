@@ -851,16 +851,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     public Task ImportDataVaultWithFilePasswordAsync(Stream stream, string filePassword, CancellationToken cancellationToken = default)
         => _dataVaultService.ImportWithFilePasswordAsync(stream, filePassword, cancellationToken);
 
-    public async Task<bool> UnlockVaultWithPasswordAsync(string password, CancellationToken cancellationToken = default)
-    {
-        if (_vaultService.IsUnlocked)
-        {
-            return true;
-        }
-
-        return await _vaultService.UnlockAsync(password, cancellationToken).ConfigureAwait(false);
-    }
-
     public async Task<bool> UnlockVaultWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
     {
         if (_vaultService.IsUnlocked)
@@ -869,16 +859,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
 
         return await _vaultService.UnlockWithoutSyncAsync(password, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<bool> UnlockDataVaultWithPasswordAsync(string password, CancellationToken cancellationToken = default)
-    {
-        if (_dataVaultService.IsUnlocked)
-        {
-            return true;
-        }
-
-        return await _dataVaultService.UnlockAsync(password, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> UnlockDataVaultWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
@@ -898,6 +878,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             return true;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return await _totpEncryptionService.UnlockWithPasswordAsync(password).ConfigureAwait(false);
     }
 
@@ -1076,49 +1057,39 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             return;
         }
 
+        var wasLocked = !_vaultService.IsUnlocked;
+        var current = CurrentMasterPassword;
+        var replacement = NewMasterPassword;
         try
         {
             IsPasswordChangeBusy = true;
             ClearPasswordFeedback();
 
-            if (string.IsNullOrWhiteSpace(CurrentMasterPassword))
+            if (string.IsNullOrWhiteSpace(current))
             {
                 ChangePasswordError = "Bitte gib dein aktuelles Master-Passwort ein.";
                 return;
             }
 
-            // If vault is not unlocked, try to unlock with current password
-            if (!IsVaultUnlocked)
-            {
-                if (string.IsNullOrWhiteSpace(CurrentMasterPassword))
-                {
-                    ChangePasswordError = "Bitte gib dein aktuelles Master-Passwort ein.";
-                    return;
-                }
-
-                var unlocked = await _vaultService.UnlockAsync(CurrentMasterPassword).ConfigureAwait(false);
-                if (!unlocked)
-                {
-                    ChangePasswordError = "Das aktuelle Passwort ist falsch.";
-                    return;
-                }
-
-                await MainThread.InvokeOnMainThreadAsync(() => IsVaultUnlocked = true).ConfigureAwait(false);
-            }
-
-            if (string.IsNullOrWhiteSpace(NewMasterPassword))
+            if (string.IsNullOrWhiteSpace(replacement))
             {
                 ChangePasswordError = "Bitte gib ein neues Master-Passwort ein.";
                 return;
             }
 
-            if (!string.Equals(NewMasterPassword, ConfirmMasterPassword, StringComparison.Ordinal))
+            if (!string.Equals(replacement, ConfirmMasterPassword, StringComparison.Ordinal))
             {
                 ChangePasswordError = "Die Passwörter stimmen nicht überein.";
                 return;
             }
 
-            await _vaultService.ChangeMasterPasswordAsync(CurrentMasterPassword, NewMasterPassword, false).ConfigureAwait(false);
+            if (wasLocked && !await _vaultService.UnlockWithoutSyncAsync(current).ConfigureAwait(false))
+            {
+                await MainThread.InvokeOnMainThreadAsync(() => ChangePasswordError = "Das aktuelle Passwort ist falsch.");
+                return;
+            }
+
+            await _vaultService.ChangeMasterPasswordAsync(current, replacement, false).ConfigureAwait(false);
             var biometricConfigured = false;
             var biometricFailed = false;
             if (EnableBiometric && CanUseBiometric)
@@ -1157,7 +1128,12 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
         finally
         {
-            await MainThread.InvokeOnMainThreadAsync(() => IsPasswordChangeBusy = false).ConfigureAwait(false);
+            if (wasLocked && _vaultService.IsUnlocked) _vaultService.Lock();
+            await MainThread.InvokeOnMainThreadAsync(() =>
+            {
+                IsVaultUnlocked = _vaultService.IsUnlocked;
+                IsPasswordChangeBusy = false;
+            }).ConfigureAwait(false);
         }
     }
 
@@ -1338,49 +1314,39 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             return;
         }
 
+        var wasLocked = !_dataVaultService.IsUnlocked;
+        var current = CurrentDataVaultMasterPassword;
+        var replacement = NewDataVaultMasterPassword;
         try
         {
             IsDataVaultPasswordChangeBusy = true;
             ClearDataVaultPasswordFeedback();
 
-            if (string.IsNullOrWhiteSpace(CurrentDataVaultMasterPassword))
+            if (string.IsNullOrWhiteSpace(current))
             {
                 ChangeDataVaultPasswordError = "Bitte gib dein aktuelles Master-Passwort ein.";
                 return;
             }
 
-            // If vault is not unlocked, try to unlock with current password
-            if (!IsDataVaultUnlocked)
-            {
-                if (string.IsNullOrWhiteSpace(CurrentDataVaultMasterPassword))
-                {
-                    ChangeDataVaultPasswordError = "Bitte gib dein aktuelles Master-Passwort ein.";
-                    return;
-                }
-
-                var unlocked = await _dataVaultService.UnlockAsync(CurrentDataVaultMasterPassword).ConfigureAwait(false);
-                if (!unlocked)
-                {
-                    ChangeDataVaultPasswordError = "Das aktuelle Passwort ist falsch.";
-                    return;
-                }
-
-                await MainThread.InvokeOnMainThreadAsync(() => IsDataVaultUnlocked = true).ConfigureAwait(false);
-            }
-
-            if (string.IsNullOrWhiteSpace(NewDataVaultMasterPassword))
+            if (string.IsNullOrWhiteSpace(replacement))
             {
                 ChangeDataVaultPasswordError = "Bitte gib ein neues Master-Passwort ein.";
                 return;
             }
 
-            if (!string.Equals(NewDataVaultMasterPassword, ConfirmDataVaultMasterPassword, StringComparison.Ordinal))
+            if (!string.Equals(replacement, ConfirmDataVaultMasterPassword, StringComparison.Ordinal))
             {
                 ChangeDataVaultPasswordError = "Die Passwörter stimmen nicht überein.";
                 return;
             }
 
-            await _dataVaultService.ChangeMasterPasswordAsync(CurrentDataVaultMasterPassword, NewDataVaultMasterPassword, false).ConfigureAwait(false);
+            if (wasLocked && !await _dataVaultService.UnlockWithoutSyncAsync(current).ConfigureAwait(false))
+            {
+                await MainThread.InvokeOnMainThreadAsync(() => ChangeDataVaultPasswordError = "Das aktuelle Passwort ist falsch.");
+                return;
+            }
+
+            await _dataVaultService.ChangeMasterPasswordAsync(current, replacement, false).ConfigureAwait(false);
             var biometricConfigured = false;
             var biometricFailed = false;
             if (EnableDataVaultBiometric && CanUseDataVaultBiometric)
@@ -1419,7 +1385,12 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
         finally
         {
-            await MainThread.InvokeOnMainThreadAsync(() => IsDataVaultPasswordChangeBusy = false).ConfigureAwait(false);
+            if (wasLocked && _dataVaultService.IsUnlocked) _dataVaultService.Lock();
+            await MainThread.InvokeOnMainThreadAsync(() =>
+            {
+                IsDataVaultUnlocked = _dataVaultService.IsUnlocked;
+                IsDataVaultPasswordChangeBusy = false;
+            }).ConfigureAwait(false);
         }
     }
 
@@ -1569,7 +1540,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
     }
     
-    public async Task SyncAllVaultsAsync()
+    public async Task SyncAllVaultsAsync(CancellationToken cancellationToken = default)
     {
         try 
         {
@@ -1583,22 +1554,23 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             // Sync Password Vault
             if (_vaultService.IsUnlocked)
             {
-                await _vaultService.SyncNowAsync();
+                await _vaultService.SyncNowAsync(cancellationToken);
             }
 
             // Sync Data Vault
             if (_dataVaultService.IsUnlocked)
             {
-                await _dataVaultService.SyncNowAsync();
+                await _dataVaultService.SyncNowAsync(cancellationToken);
             }
 
             // Sync Authenticator
             if (_totpEncryptionService.IsUnlocked)
             {
                 // TotpService doesn't have SyncNowAsync, but SyncAfterUnlockAsync does the same thing
-                await _totpService.SyncAfterUnlockAsync();
+                await _totpService.SyncAfterUnlockAsync(cancellationToken);
             }
             
+            cancellationToken.ThrowIfCancellationRequested();
             SyncStatusMessage = "Manuelle Synchronisation erfolgreich.";
             SyncStatusColor = Colors.Green;
         }
@@ -1615,7 +1587,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
     }
 
-    public async Task LoadFromSyncAsync()
+    public async Task LoadFromSyncAsync(CancellationToken cancellationToken = default)
     {
         try
         {
@@ -1628,19 +1600,20 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
 
             if (_vaultService.IsUnlocked)
             {
-                await _vaultService.LoadFromSyncAsync();
+                await _vaultService.LoadFromSyncAsync(cancellationToken);
             }
 
             if (_dataVaultService.IsUnlocked)
             {
-                await _dataVaultService.LoadFromSyncAsync();
+                await _dataVaultService.LoadFromSyncAsync(cancellationToken);
             }
 
             if (_totpEncryptionService.IsUnlocked)
             {
-                await _totpService.LoadFromSyncAsync();
+                await _totpService.LoadFromSyncAsync(cancellationToken);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             SyncStatusMessage = "Sync-Daten geladen (kein Upload).";
             SyncStatusColor = Colors.Green;
         }

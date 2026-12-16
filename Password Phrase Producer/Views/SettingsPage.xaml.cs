@@ -31,8 +31,11 @@ public partial class SettingsPage : ContentPage
     private readonly DataVaultService _dataVault;
     private readonly TotpEncryptionService _authenticator;
     private LoadingPage? _loadingPage;
-    private bool _recoverySettingsBusy;
-    private bool _localTransferBusy;
+    private bool _vaultActionBusy;
+    private bool IsVaultActionBusy => _vaultActionBusy || _viewModel.IsSyncBusy ||
+        _viewModel.IsPasswordChangeBusy || _viewModel.IsDataVaultPasswordChangeBusy ||
+        _viewModel.IsAuthenticatorPasswordChangeBusy || _viewModel.IsAuthenticatorBiometricBusy ||
+        _viewModel.IsAppPasswordChangeBusy;
 
     public SettingsPage(VaultSettingsViewModel viewModel, UpdateSettingsViewModel updates,
         IRecoveryQuestionsService recoveryQuestions, IUnlockAttemptGate attemptGate,
@@ -122,194 +125,83 @@ public partial class SettingsPage : ContentPage
 
     private async void OnConfigureRecoveryClicked(object? sender, EventArgs e)
     {
-        if (_recoverySettingsBusy) return;
-        _recoverySettingsBusy = true;
-        try
+        await RunVaultActionAsync(async token =>
         {
-            await _viewModel.InitializeAsync();
-            if (!await EnsureVaultUnlockedAsync() || !await EnsureDataVaultUnlockedAsync() ||
-                !await EnsureAuthenticatorUnlockedAsync()) return;
-
             var page = new RecoverySettingsPage(_recoveryQuestions, _attemptGate);
             await Navigation.PushModalAsync(page);
-            await page.WaitForCloseAsync();
-        }
-        catch (Exception ex) { await DisplayAlert("Sicherheitsfragen", ex.Message, "OK"); }
-        finally { _viewModel.LockAllVaults(); _recoverySettingsBusy = false; }
+            await page.WaitForCloseAsync().WaitAsync(token);
+        });
     }
 
-    private async Task<bool> EnsureVaultUnlockedAsync()
+    // Include the prompts in the lifetime of the action. A later cancellation must also
+    // release keys opened by earlier prompts, even if a view-model refresh is pending.
+    private async Task RunVaultActionAsync(Func<CancellationToken, Task> action,
+        string? loadingMessage = null, bool preserveOpenVaults = false)
     {
-        if (!_viewModel.IsPasswordVaultConfigured)
-            return true;
-        if (_viewModel.IsVaultUnlocked)
+        if (IsVaultActionBusy || !_appLock.IsUnlocked) return;
+        _vaultActionBusy = true;
+        var keepPasswords = preserveOpenVaults && _passwordVault.IsUnlocked;
+        var keepData = preserveOpenVaults && _dataVault.IsUnlocked;
+        var keepAuthenticator = preserveOpenVaults && _authenticator.IsUnlocked;
+        string? failure = null;
+        using var lifetime = new CancellationTokenSource();
+        _appLock.Locked += lifetime.Cancel;
+        try
         {
-            return true;
+            if (loadingMessage is not null) await ShowLoadingPageAsync(loadingMessage);
+            if (!await EnsureConfiguredVaultsAsync(lifetime.Token)) return;
+            lifetime.Token.ThrowIfCancellationRequested();
+            await action(lifetime.Token);
         }
-        if (!await EnsureAttemptsAvailableAsync(ProtectedAccess.PasswordVault)) return false;
-
-        var promptPage = new PasswordPromptPage(
-            "Passwort-Tresor entsperren",
-            "Gib dein Master-Passwort ein, um fortzufahren.",
-            "Entsperren",
-            "Abbrechen");
-
-        await Navigation.PushModalAsync(promptPage);
-        var password = await promptPage.WaitForResultAsync();
-        await Navigation.PopModalAsync();
-
-        if (string.IsNullOrEmpty(password))
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex)
         {
-            return false;
+            failure = ex.Message;
         }
-
-        var success = await _viewModel.UnlockVaultWithPasswordAsync(password);
-        if (!success)
+        finally
         {
-            await ShowUnlockFailureAsync(ProtectedAccess.PasswordVault);
-            return false;
+            _appLock.Locked -= lifetime.Cancel;
+            if (!keepPasswords && _passwordVault.IsUnlocked) _viewModel.LockVault();
+            if (!keepData && _dataVault.IsUnlocked) _viewModel.LockDataVault();
+            if (!keepAuthenticator && _authenticator.IsUnlocked) _viewModel.LockAuthenticator();
+            try
+            {
+                if (loadingMessage is not null) await HideLoadingPageAsync();
+            }
+            finally { _vaultActionBusy = false; }
         }
-
-        await _viewModel.RefreshVaultStateAsync();
-        return true;
+        if (failure is not null && !lifetime.IsCancellationRequested && _appLock.IsUnlocked)
+            await this.ShowPopupAsync(new MessagePopup("Fehler", failure));
     }
 
-    private async Task<bool> EnsureVaultUnlockedWithoutSyncAsync()
+    private async Task<bool> EnsureConfiguredVaultsAsync(CancellationToken token)
     {
-        if (_viewModel.IsVaultUnlocked)
-        {
-            return true;
-        }
-        if (!await EnsureAttemptsAvailableAsync(ProtectedAccess.PasswordVault)) return false;
-
-        var promptPage = new PasswordPromptPage(
-            "Passwort-Tresor entsperren",
-            "Gib dein Master-Passwort ein, um fortzufahren.",
-            "Entsperren",
-            "Abbrechen");
-
-        await Navigation.PushModalAsync(promptPage);
-        var password = await promptPage.WaitForResultAsync();
-        await Navigation.PopModalAsync();
-
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        var success = await _viewModel.UnlockVaultWithoutSyncAsync(password);
-        if (!success)
-        {
-            await ShowUnlockFailureAsync(ProtectedAccess.PasswordVault);
-            return false;
-        }
-
-        await _viewModel.RefreshVaultStateAsync();
-        return true;
+        // A manual sync runs only once, after all required prompts have succeeded.
+        if (!_passwordVault.IsUnlocked && await _passwordVault.HasMasterPasswordAsync(token) &&
+            !await PromptForVaultAsync(ProtectedAccess.PasswordVault, "Passwort-Tresor",
+                _viewModel.UnlockVaultWithoutSyncAsync, token)) return false;
+        if (!_dataVault.IsUnlocked && await _dataVault.HasMasterPasswordAsync(token) &&
+            !await PromptForVaultAsync(ProtectedAccess.DataVault, "Datentresor",
+                _viewModel.UnlockDataVaultWithoutSyncAsync, token)) return false;
+        if (!_authenticator.IsUnlocked && await _authenticator.HasPasswordAsync() &&
+            !await PromptForVaultAsync(ProtectedAccess.Authenticator, "Authenticator",
+                _viewModel.UnlockAuthenticatorWithPasswordAsync, token)) return false;
+        return _appLock.IsUnlocked;
     }
 
-    private async Task<bool> EnsureDataVaultUnlockedAsync()
+    private async Task<bool> PromptForVaultAsync(ProtectedAccess access, string name,
+        Func<string, CancellationToken, Task<bool>> unlock, CancellationToken token)
     {
-        if (!_viewModel.IsDataVaultConfigured)
-            return true;
-        if (_viewModel.IsDataVaultUnlocked)
-        {
-            return true;
-        }
-        if (!await EnsureAttemptsAvailableAsync(ProtectedAccess.DataVault)) return false;
-
-        var promptPage = new PasswordPromptPage(
-            "Datentresor entsperren",
-            "Gib dein Master-Passwort ein, um fortzufahren.",
-            "Entsperren",
-            "Abbrechen");
-
-        await Navigation.PushModalAsync(promptPage);
-        var password = await promptPage.WaitForResultAsync();
-        await Navigation.PopModalAsync();
-
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        var success = await _viewModel.UnlockDataVaultWithPasswordAsync(password);
-        if (!success)
-        {
-            await ShowUnlockFailureAsync(ProtectedAccess.DataVault);
-            return false;
-        }
-
-        await _viewModel.RefreshDataVaultStateAsync();
-        return true;
-    }
-
-    private async Task<bool> EnsureDataVaultUnlockedWithoutSyncAsync()
-    {
-        if (_viewModel.IsDataVaultUnlocked)
-        {
-            return true;
-        }
-        if (!await EnsureAttemptsAvailableAsync(ProtectedAccess.DataVault)) return false;
-
-        var promptPage = new PasswordPromptPage(
-            "Datentresor entsperren",
-            "Gib dein Master-Passwort ein, um fortzufahren.",
-            "Entsperren",
-            "Abbrechen");
-
-        await Navigation.PushModalAsync(promptPage);
-        var password = await promptPage.WaitForResultAsync();
-        await Navigation.PopModalAsync();
-
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        var success = await _viewModel.UnlockDataVaultWithoutSyncAsync(password);
-        if (!success)
-        {
-            await ShowUnlockFailureAsync(ProtectedAccess.DataVault);
-            return false;
-        }
-
-        await _viewModel.RefreshDataVaultStateAsync();
-        return true;
-    }
-
-    private async Task<bool> EnsureAuthenticatorUnlockedAsync()
-    {
-        if (_viewModel.IsAuthenticatorUnlocked) return true;
-        if (!_viewModel.HasAuthenticatorPassword)
-        {
-            return true; // No password set, consider it unlocked
-        }
-        if (!await EnsureAttemptsAvailableAsync(ProtectedAccess.Authenticator)) return false;
-
-        var promptPage = new PasswordPromptPage(
-            "Authenticator entsperren",
-            "Gib dein Authenticator-Passwort ein, um fortzufahren.",
-            "Entsperren",
-            "Abbrechen");
-
-        await Navigation.PushModalAsync(promptPage);
-        var password = await promptPage.WaitForResultAsync();
-        await Navigation.PopModalAsync();
-
-        if (string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        var success = await _viewModel.UnlockAuthenticatorWithPasswordAsync(password);
-        if (!success)
-        {
-            await ShowUnlockFailureAsync(ProtectedAccess.Authenticator);
-            return false;
-        }
-
-        return true;
+        token.ThrowIfCancellationRequested();
+        if (!await EnsureAttemptsAvailableAsync(access)) return false;
+        token.ThrowIfCancellationRequested();
+        var password = await DisplayPasswordPromptAsync($"{name} entsperren",
+            "Gib dein Master-Passwort ein, um fortzufahren.", "Entsperren", "Abbrechen");
+        if (string.IsNullOrWhiteSpace(password) || !_appLock.IsUnlocked) return false;
+        var success = await Task.Run(() => unlock(password, token), token);
+        token.ThrowIfCancellationRequested();
+        if (!success) await ShowUnlockFailureAsync(access);
+        return success;
     }
 
     private async Task<bool> EnsureAttemptsAvailableAsync(ProtectedAccess access)
@@ -404,100 +296,20 @@ public partial class SettingsPage : ContentPage
         }
     }
 
-    private async void OnExportFullBackupClicked(object? sender, EventArgs e)
-    {
-        await ShowLoadingPageAsync("Exportiere Daten...");
-
-        try
-        {
-            await ExecuteSettingsActionAsync(async () =>
-            {
-                // Unlock all components that have passwords configured
-                if (!await EnsureVaultUnlockedAsync())
-                {
-                    return;
-                }
-
-                if (!await EnsureDataVaultUnlockedAsync())
-                {
-                    return;
-                }
-
-                if (!await EnsureAuthenticatorUnlockedAsync())
-                {
-                    return;
-                }
-
-                try
-                {
-                    await ExportFullBackupAsync();
-                }
-                finally
-                {
-                    // Lock all vaults after export
-                    _viewModel.LockAllVaults();
-                }
-            });
-        }
-        finally
-        {
-            await HideLoadingPageAsync();
-        }
-    }
+    private async void OnExportFullBackupClicked(object? sender, EventArgs e) =>
+        await RunVaultActionAsync(ExportFullBackupAsync, "Exportiere Daten …");
 
     private async void OnImportFullBackupClicked(object? sender, EventArgs e)
     {
-        await ShowLoadingPageAsync("Importiere Daten...");
-        bool success = false;
-
-        try
+        var success = false;
+        await RunVaultActionAsync(async token =>
         {
-            await ExecuteSettingsActionAsync(async () =>
-            {
-                // Unlock all components that have passwords configured
-                if (!await EnsureVaultUnlockedAsync())
-                {
-                    return;
-                }
+            success = await ImportFullBackupAsync(token);
+        }, "Importiere Daten …");
 
-                if (!await EnsureDataVaultUnlockedAsync())
-                {
-                    return;
-                }
-
-                if (!await EnsureAuthenticatorUnlockedAsync())
-                {
-                    return;
-                }
-
-                try
-                {
-                    success = await ImportFullBackupAsync();
-                    if (success)
-                    {
-                        await _viewModel.RefreshVaultStateAsync();
-                        await _viewModel.RefreshDataVaultStateAsync();
-                    }
-                }
-                finally
-                {
-                    // Lock all vaults after import
-                    _viewModel.LockAllVaults();
-                }
-            });
-        }
-        finally
-        {
-            await HideLoadingPageAsync();
-        }
-
-        if (success)
-        {
-            var successPopup = new SuccessPopup("Erfolg", "Das Gesamtbackup wurde erfolgreich importiert.", "OK");
-            await this.ShowPopupAsync(successPopup);
-        }
+        if (success && _appLock.IsUnlocked)
+            await this.ShowPopupAsync(new SuccessPopup("Erfolg", "Das Gesamtbackup wurde erfolgreich importiert."));
     }
-
 
     private async Task ExportBackupAsync()
     {
@@ -670,7 +482,7 @@ public partial class SettingsPage : ContentPage
 
 
 
-    private async Task ExportFullBackupAsync()
+    private async Task ExportFullBackupAsync(CancellationToken token)
     {
         var filePassword = await DisplayPasswordPromptAsync(
             "Export-Passwort",
@@ -683,17 +495,18 @@ public partial class SettingsPage : ContentPage
             return;
         }
 
-        var bytes = await _viewModel.CreateFullBackupAsync(filePassword);
+        var bytes = await Task.Run(() => _viewModel.CreateFullBackupAsync(filePassword, token), token);
+        token.ThrowIfCancellationRequested();
         await using var stream = new MemoryStream(bytes);
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
-        var result = await FileSaver.Default.SaveAsync($"full-backup-{timestamp}.json.enc", stream, CancellationToken.None);
+        var result = await FileSaver.Default.SaveAsync($"full-backup-{timestamp}.json.enc", stream, token);
         if (!result.IsSuccessful && result.Exception is not null)
         {
             throw new InvalidOperationException(result.Exception.Message, result.Exception);
         }
     }
 
-    private async Task<bool> ImportFullBackupAsync()
+    private async Task<bool> ImportFullBackupAsync(CancellationToken token)
     {
         var file = await FilePicker.Default.PickAsync(new PickOptions
         {
@@ -705,6 +518,7 @@ public partial class SettingsPage : ContentPage
             return false;
         }
 
+        token.ThrowIfCancellationRequested();
         var filePassword = await DisplayPasswordPromptAsync(
             "Export-Passwort",
             "Gib das Passwort des Gesamtbackups ein:",
@@ -717,10 +531,11 @@ public partial class SettingsPage : ContentPage
         }
 
         await using var stream = await file.OpenReadAsync();
+        token.ThrowIfCancellationRequested();
         return await _viewModel.RestoreFullBackupAsync(stream, filePassword,
-            () => DisplayAlert("Älteres Gesamtbackup",
+            () => MainThread.InvokeOnMainThreadAsync(() => DisplayAlert("Älteres Gesamtbackup",
                 "Dieses Backup schützt die Liste seiner Tresore nicht gegen nachträgliches Entfernen. Importiere es nur, wenn du seiner Herkunft und Vollständigkeit vertraust.",
-                "Trotzdem importieren", "Abbrechen"));
+                "Trotzdem importieren", "Abbrechen")), token);
     }
 
     private async void OnLocalSendClicked(object? sender, EventArgs e) =>
@@ -731,8 +546,8 @@ public partial class SettingsPage : ContentPage
 
     private async Task RunLocalTransferAsync(bool sending)
     {
-        if (_localTransferBusy) return;
-        _localTransferBusy = true;
+        if (IsVaultActionBusy) return;
+        _vaultActionBusy = true;
         var activity = _localTransferActivity.Begin();
         LocalTransferPage? page = null;
         try
@@ -769,7 +584,7 @@ public partial class SettingsPage : ContentPage
             finally
             {
                 _localTransferActivity.End(activity);
-                _localTransferBusy = false;
+                _vaultActionBusy = false;
             }
         }
     }
@@ -912,22 +727,12 @@ public partial class SettingsPage : ContentPage
         try
         {
             await navigation.PushModalAsync(promptPage);
-            var result = await promptPage.WaitForResultAsync();
-
-            if (navigation.ModalStack.Contains(promptPage))
-            {
-                await navigation.PopModalAsync();
-            }
-
-            return result;
+            return await promptPage.WaitForResultAsync();
         }
-        catch
+        finally
         {
-            if (navigation.ModalStack.Contains(promptPage))
-            {
+            if (navigation.ModalStack.LastOrDefault() == promptPage)
                 await navigation.PopModalAsync();
-            }
-            throw;
         }
     }
 
@@ -956,7 +761,7 @@ public partial class SettingsPage : ContentPage
         }
 
          var navigation = Navigation ?? Microsoft.Maui.Controls.Application.Current?.MainPage?.Navigation;
-        if (navigation != null && navigation.ModalStack.Contains(_loadingPage))
+        if (navigation != null && navigation.ModalStack.LastOrDefault() == _loadingPage)
         {
             await navigation.PopModalAsync();
         }
@@ -1057,66 +862,13 @@ public partial class SettingsPage : ContentPage
         await _viewModel.SetSyncAccessModeAsync(e.Value);
     }
 
-    private async void OnManualSyncClicked(object sender, EventArgs e)
-    {
-        if (!_viewModel.IsSyncConfigured)
-        {
-             await DisplayAlert("Info", "Bitte richte die Synchronisation zuerst ein.", "OK");
-             return;
-        }
+    private async void OnManualSyncClicked(object sender, EventArgs e) =>
+        await RunSyncAsync(loadOnly: false);
 
-        // Capture initial states
-        bool wasVaultLocked = !_viewModel.IsVaultUnlocked;
-        bool wasDataVaultLocked = !_viewModel.IsDataVaultUnlocked;
-        bool wasAuthenticatorLocked = !_viewModel.IsAuthenticatorUnlocked && _viewModel.HasAuthenticatorPassword;
+    private async void OnLoadSyncClicked(object sender, EventArgs e) =>
+        await RunSyncAsync(loadOnly: true);
 
-        try
-        {
-            if (wasVaultLocked)
-            {
-                 bool unlocked = await EnsureVaultUnlockedAsync();
-                 if (!unlocked) return;
-            }
-
-            if (wasDataVaultLocked)
-            {
-                 bool unlocked = await EnsureDataVaultUnlockedAsync();
-                 if (!unlocked) return;
-            }
-
-            if (wasAuthenticatorLocked)
-            {
-                 bool unlocked = await EnsureAuthenticatorUnlockedAsync();
-                 if (!unlocked) return;
-            }
-
-            // All ensured unlocked, proceed to sync
-            await ShowLoadingPageAsync("Synchronisiere Tresore...");
-            try
-            {
-                await _viewModel.SyncAllVaultsAsync();
-            }
-            catch (Exception ex)
-            {
-                 var fullError = ex.InnerException?.ToString() ?? ex.ToString();
-                 if (fullError.Length > 800) fullError = fullError.Substring(0, 800) + "...";
-                 await DisplayAlert("Fehler Details", fullError, "OK");
-            }
-            finally
-            {
-                await HideLoadingPageAsync();
-            }
-        }
-        finally
-        {
-            // Always restore lock state, even if user cancelled locally
-            if (wasVaultLocked && _viewModel.IsVaultUnlocked) _viewModel.LockVault();
-            if (wasDataVaultLocked && _viewModel.IsDataVaultUnlocked) _viewModel.LockDataVault();
-            if (wasAuthenticatorLocked && _viewModel.IsAuthenticatorUnlocked) _viewModel.LockAuthenticator();
-        }
-    }
-
-    private async void OnLoadSyncClicked(object sender, EventArgs e)
+    private async Task RunSyncAsync(bool loadOnly)
     {
         if (!_viewModel.IsSyncConfigured)
         {
@@ -1124,52 +876,10 @@ public partial class SettingsPage : ContentPage
             return;
         }
 
-        bool wasVaultLocked = !_viewModel.IsVaultUnlocked;
-        bool wasDataVaultLocked = !_viewModel.IsDataVaultUnlocked;
-        bool wasAuthenticatorLocked = !_viewModel.IsAuthenticatorUnlocked && _viewModel.HasAuthenticatorPassword;
-
-        try
-        {
-            if (wasVaultLocked)
-            {
-                bool unlocked = await EnsureVaultUnlockedWithoutSyncAsync();
-                if (!unlocked) return;
-            }
-
-            if (wasDataVaultLocked)
-            {
-                bool unlocked = await EnsureDataVaultUnlockedWithoutSyncAsync();
-                if (!unlocked) return;
-            }
-
-            if (wasAuthenticatorLocked)
-            {
-                bool unlocked = await EnsureAuthenticatorUnlockedAsync();
-                if (!unlocked) return;
-            }
-
-            await ShowLoadingPageAsync("Lade Tresore...");
-            try
-            {
-                await _viewModel.LoadFromSyncAsync();
-            }
-            catch (Exception ex)
-            {
-                var fullError = ex.InnerException?.ToString() ?? ex.ToString();
-                if (fullError.Length > 800) fullError = fullError.Substring(0, 800) + "...";
-                await DisplayAlert("Fehler Details", fullError, "OK");
-            }
-            finally
-            {
-                await HideLoadingPageAsync();
-            }
-        }
-        finally
-        {
-            if (wasVaultLocked && _viewModel.IsVaultUnlocked) _viewModel.LockVault();
-            if (wasDataVaultLocked && _viewModel.IsDataVaultUnlocked) _viewModel.LockDataVault();
-            if (wasAuthenticatorLocked && _viewModel.IsAuthenticatorUnlocked) _viewModel.LockAuthenticator();
-        }
+        await RunVaultActionAsync(
+            loadOnly ? _viewModel.LoadFromSyncAsync : _viewModel.SyncAllVaultsAsync,
+            loadOnly ? "Lade Tresore …" : "Synchronisiere Tresore …",
+            preserveOpenVaults: true);
     }
 
     private async void OnRemoveSyncClicked(object sender, EventArgs e)
