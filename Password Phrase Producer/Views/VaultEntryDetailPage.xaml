@@ -195,6 +195,20 @@
                     </VerticalStackLayout>
                 </Border>
                 
+                <Border
+                    x:Name="BackupCodesSection"
+                    AutomationId="VaultBackupCodes"
+                    BackgroundColor="{StaticResource BackgroundCard}"
+                    StrokeThickness="0"
+                    StrokeShape="RoundRectangle 6"
+                    Padding="16"
+                    IsVisible="False">
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="Backup-Codes" Style="{StaticResource FieldLabelStyle}" />
+                        <VerticalStackLayout x:Name="BackupCodeRows" Spacing="6" />
+                    </VerticalStackLayout>
+                </Border>
+
                 <!-- Notes Card -->
                 <Border
                     BackgroundColor="{StaticResource BackgroundCard}"

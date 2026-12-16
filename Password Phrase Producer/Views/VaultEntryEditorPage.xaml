@@ -97,7 +97,7 @@
             </Border>
         </Grid>
 
-        <ScrollView Grid.Row="1">
+        <ScrollView x:Name="EditorScroll" Grid.Row="1">
             <VerticalStackLayout Padding="16,0,16,24" Spacing="8">
                 <Label Text="Bezeichnung" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEntry Style="{StaticResource InputEntryStyle}" Placeholder="z. B. E-Mail" Text="{Binding Label}" />
@@ -158,6 +158,8 @@
                         Style="{StaticResource SecondaryButtonStyle}" Clicked="OnGeneratePasswordClicked" />
                 <Label x:Name="PendingPasswordHint" Text="Beim Speichern übernehmen oder vormerken. Das bisherige Passwort bleibt in den Details erhalten."
                        FontSize="11" TextColor="{StaticResource TextTertiary}" IsVisible="False" />
+
+                <controls:BackupCodeEditor x:Name="CodeEditor" IsVisible="False" Margin="0,4,0,8" />
 
                 <Label Text="URL" Style="{StaticResource FieldLabelStyle}" />
                 <controls:FramedEntry

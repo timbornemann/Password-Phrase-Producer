@@ -37,7 +37,14 @@ public partial class VaultEntryEditorPage : ContentPage
 
         InitializeComponent();
         _kind = kind;
-        BindingContext = entry.Clone();
+        var draft = entry.Clone();
+        if (kind != VaultEntryEditorKind.Data)
+        {
+            CodeEditor.LoadCodes(draft.BackupCodes);
+            CodeEditor.IsVisible = true;
+            draft.BackupCodes = [];
+        }
+        BindingContext = draft;
         Title = title;
         HeaderLabel.Text = title;
         var hasCurrentPassword = kind == VaultEntryEditorKind.ExistingPassword && !string.IsNullOrEmpty(entry.Password);
@@ -139,6 +146,13 @@ public partial class VaultEntryEditorPage : ContentPage
         try
         {
             if (BindingContext is not PasswordVaultEntry entry) return;
+            string[] codes = [];
+            if (_kind != VaultEntryEditorKind.Data && !CodeEditor.TryGetCodes(out codes))
+            {
+                // The Save button may be several screens below a long list of codes.
+                await EditorScroll.ScrollToAsync(CodeEditor, ScrollToPosition.Start, true);
+                return;
+            }
             var candidate = PasswordInput.Text ?? string.Empty;
             var result = entry.Clone();
             if (_kind == VaultEntryEditorKind.ExistingPassword && !string.IsNullOrEmpty(candidate))
@@ -161,6 +175,7 @@ public partial class VaultEntryEditorPage : ContentPage
                 if (_closed || _vault?.IsUnlocked != true || choice != accept && choice != defer) return;
                 confirmPasswordChange = choice == accept;
             }
+            if (_kind != VaultEntryEditorKind.Data) result.BackupCodes = codes;
             _resultSource.TrySetResult(new VaultEntryEditorResult(result, confirmPasswordChange));
         }
         finally { _saving = false; }
@@ -300,6 +315,7 @@ public partial class VaultEntryEditorPage : ContentPage
         if (_vault is not null) _vault.Locked -= OnVaultLocked;
         _resultSource.TrySetResult(null);
         BindingContext = null;
+        CodeEditor.Clear();
         SensitivePageTextClearer.Clear(Content);
         CategorySuggestions.Clear();
         _availableCategories.Clear();

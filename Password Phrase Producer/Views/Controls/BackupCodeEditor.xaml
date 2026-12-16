@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentView
+    x:Class="Password_Phrase_Producer.Views.Controls.BackupCodeEditor"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls">
+    <ContentView.Resources>
+        <Style x:Key="CodeButton" TargetType="Button">
+            <Setter Property="BackgroundColor" Value="{StaticResource BackgroundInput}" />
+            <Setter Property="TextColor" Value="{StaticResource TextSecondary}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontAttributes" Value="Bold" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="MinimumHeightRequest" Value="42" />
+        </Style>
+    </ContentView.Resources>
+    <Border Padding="12" BackgroundColor="{StaticResource BackgroundCard}" StrokeThickness="0" StrokeShape="RoundRectangle 6">
+        <VerticalStackLayout Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <VerticalStackLayout Spacing="3" VerticalOptions="Center">
+                    <Label Text="Backup-Codes" FontAttributes="Bold" FontSize="13" TextColor="{StaticResource TextSecondary}" />
+                    <Label x:Name="CountLabel" Text="Optional" FontSize="12" TextColor="{StaticResource TextTertiary}" />
+                </VerticalStackLayout>
+                <Button x:Name="ToggleButton" AutomationId="EditBackupCodes" Grid.Column="1"
+                        Style="{StaticResource CodeButton}" Text="Hinzufügen" Clicked="OnToggleClicked" />
+            </Grid>
+            <VerticalStackLayout x:Name="EditorPanel" Spacing="8" IsVisible="False">
+                <controls:FramedEntry x:Name="CodeInput" AutomationId="BackupCodeInput"
+                                      Placeholder="Einzelner Backup-Code" IsPassword="True"
+                                      IsTextPredictionEnabled="False" IsSpellCheckEnabled="False"
+                                      ReturnType="Done" Completed="OnAddClicked"
+                                      BackgroundColor="{StaticResource BackgroundInput}"
+                                      TextColor="White" PlaceholderColor="{StaticResource TextMuted}"
+                                      FontSize="14" HeightRequest="44" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <Button Text="Hinzufügen" AutomationId="AddBackupCode"
+                            Style="{StaticResource CodeButton}" BackgroundColor="{StaticResource BrandPrimary}"
+                            TextColor="White" Clicked="OnAddClicked" />
+                    <Button x:Name="PasteButton" Text="Liste einfügen" AutomationId="PasteBackupCodes"
+                            Grid.Column="1" Style="{StaticResource CodeButton}" Clicked="OnPasteClicked" />
+                </Grid>
+                <Label Text="Für eine Liste kopiere einen Code pro Zeile. Anzeigen kannst du die Codes nur in den Eintragsdetails."
+                       FontSize="12" TextColor="{StaticResource TextTertiary}" />
+                <Label x:Name="ErrorLabel" IsVisible="False" TextColor="{StaticResource BrandError}" FontSize="12" />
+                <VerticalStackLayout x:Name="Rows" Spacing="2">
+                    <BindableLayout.ItemTemplate>
+                        <DataTemplate x:DataType="controls:BackupCodeRow">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <Label Text="{Binding Caption}" TextColor="{StaticResource TextSecondary}"
+                                       FontSize="13" VerticalOptions="Center" />
+                                <Label Grid.Column="1" Text="{Binding Status}" TextColor="{StaticResource TextTertiary}"
+                                       FontSize="12" VerticalOptions="Center" />
+                                <Button Grid.Column="2" Style="{StaticResource CodeButton}" BackgroundColor="Transparent"
+                                        Text="{Binding Action}" TextColor="{StaticResource BrandError}"
+                                        SemanticProperties.Description="{Binding Description}"
+                                        CommandParameter="{Binding .}" Clicked="OnRemoveOrRestoreClicked">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding Removed}" Value="True">
+                                            <Setter Property="TextColor" Value="{StaticResource BrandAccent}" />
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+                            </Grid>
+                        </DataTemplate>
+                    </BindableLayout.ItemTemplate>
+                </VerticalStackLayout>
+            </VerticalStackLayout>
+        </VerticalStackLayout>
+    </Border>
+</ContentView>
