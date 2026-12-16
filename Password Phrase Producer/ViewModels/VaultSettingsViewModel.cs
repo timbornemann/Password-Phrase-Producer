@@ -121,9 +121,9 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         _changeDataVaultPasswordCommand = new Command(async () => await ChangeDataVaultPasswordAsync(), () => !IsDataVaultPasswordChangeBusy);
         ChangeDataVaultPasswordCommand = _changeDataVaultPasswordCommand;
 
-        _changeAuthenticatorPasswordCommand = new Command(async () => await ChangeAuthenticatorPasswordAsync(), () => !IsAuthenticatorPasswordChangeBusy);
+        _changeAuthenticatorPasswordCommand = new Command(async () => await ChangeAuthenticatorPasswordAsync(), () => !IsAuthenticatorPasswordChangeBusy && !IsAuthenticatorBiometricBusy);
         ChangeAuthenticatorPasswordCommand = _changeAuthenticatorPasswordCommand;
-        _configureAuthenticatorBiometricCommand = new Command(async () => await ConfigureAuthenticatorBiometricAsync(), () => !IsAuthenticatorBiometricBusy);
+        _configureAuthenticatorBiometricCommand = new Command(async () => await ConfigureAuthenticatorBiometricAsync(), () => !IsAuthenticatorPasswordChangeBusy && !IsAuthenticatorBiometricBusy);
         ConfigureAuthenticatorBiometricCommand = _configureAuthenticatorBiometricCommand;
 
         _changeAppPasswordCommand = new Command(async () => await ChangeAppPasswordAsync(), () => !IsAppPasswordChangeBusy);
@@ -448,7 +448,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         private set
         {
             if (SetProperty(ref _isAuthenticatorBiometricBusy, value))
-                _configureAuthenticatorBiometricCommand.ChangeCanExecute();
+                UpdateAuthenticatorPasswordCommandState();
         }
     }
 
@@ -676,16 +676,26 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         await RefreshSyncStateAsync();
     }
 
+    private static async Task<bool> ReadBiometricOptionAsync(Func<Task<bool>> read)
+    {
+        try { return await read().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Device or credential-store failures must not hide unrelated password settings.
+            System.Diagnostics.Debug.WriteLine($"Biometrie nicht verfügbar: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
     public async Task RefreshVaultStateAsync(CancellationToken cancellationToken = default)
     {
         var unlocked = _vaultService.IsUnlocked;
         
         // Check biometric availability and key sequentially
-        var canUseBiometric = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
-        var hasBiometricKey = await _vaultService.HasBiometricKeyAsync(cancellationToken).ConfigureAwait(false);
+        var canUseBiometric = await ReadBiometricOptionAsync(() => _biometricAuthenticationService.IsAvailableAsync(cancellationToken)).ConfigureAwait(false);
+        var hasBiometricKey = await ReadBiometricOptionAsync(() => _vaultService.HasBiometricKeyAsync(cancellationToken)).ConfigureAwait(false);
         var biometricConfigured = canUseBiometric && hasBiometricKey;
         
-        // Update master password state
         // Update master password state
         _hasVaultMasterPassword = await _vaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false);
 
@@ -712,11 +722,10 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         var unlocked = _dataVaultService.IsUnlocked;
         
         // Check biometric availability and key sequentially
-        var canUseBiometric = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
-        var hasBiometricKey = await _dataVaultService.HasBiometricKeyAsync(cancellationToken).ConfigureAwait(false);
+        var canUseBiometric = await ReadBiometricOptionAsync(() => _biometricAuthenticationService.IsAvailableAsync(cancellationToken)).ConfigureAwait(false);
+        var hasBiometricKey = await ReadBiometricOptionAsync(() => _dataVaultService.HasBiometricKeyAsync(cancellationToken)).ConfigureAwait(false);
         var biometricConfigured = canUseBiometric && hasBiometricKey;
         
-        // Update master password state
         // Update master password state
         _hasDataVaultMasterPassword = await _dataVaultService.HasMasterPasswordAsync(cancellationToken).ConfigureAwait(false);
 
@@ -741,8 +750,8 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     public async Task RefreshAuthenticatorStateAsync(CancellationToken cancellationToken = default)
     {
         var hasPassword = await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false);
-        var canUseBiometric = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
-        var biometricConfigured = hasPassword && await _totpEncryptionService.HasBiometricKeyAsync().ConfigureAwait(false);
+        var canUseBiometric = await ReadBiometricOptionAsync(() => _biometricAuthenticationService.IsAvailableAsync(cancellationToken)).ConfigureAwait(false);
+        var biometricConfigured = hasPassword && await ReadBiometricOptionAsync(_totpEncryptionService.HasBiometricKeyAsync).ConfigureAwait(false);
 
         await MainThread.InvokeOnMainThreadAsync(() =>
         {
@@ -765,7 +774,10 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
 
     private async Task ConfigureAuthenticatorBiometricAsync()
     {
-        if (IsAuthenticatorBiometricBusy) return;
+        if (IsAuthenticatorBiometricBusy || IsAuthenticatorPasswordChangeBusy || !_appLockService.IsUnlocked) return;
+        var enable = EnableAuthenticatorBiometric;
+        var current = CurrentAuthenticatorPassword;
+        var generation = _totpEncryptionService.LockGeneration;
         var unlockedHere = false;
         try
         {
@@ -774,20 +786,21 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             if (!HasAuthenticatorPassword)
                 throw new InvalidOperationException("Richte zuerst ein Authenticator-Passwort ein.");
 
-            if (EnableAuthenticatorBiometric)
+            if (enable)
             {
                 if (!CanUseAuthenticatorBiometric)
                     throw new InvalidOperationException("Biometrische Anmeldung ist auf diesem Gerät nicht verfügbar.");
                 if (!_totpEncryptionService.IsUnlocked)
                 {
-                    if (string.IsNullOrWhiteSpace(CurrentAuthenticatorPassword) ||
-                        !await _totpEncryptionService.UnlockWithPasswordAsync(CurrentAuthenticatorPassword).ConfigureAwait(false))
+                    if (string.IsNullOrWhiteSpace(current) ||
+                        !await _totpEncryptionService.UnlockWithPasswordAsync(current).ConfigureAwait(false))
                         throw new InvalidOperationException("Gib das aktuelle Authenticator-Passwort ein.");
                     unlockedHere = true;
                 }
             }
 
-            await _totpEncryptionService.SetBiometricUnlockAsync(EnableAuthenticatorBiometric).ConfigureAwait(false);
+            if (!_appLockService.IsUnlocked || generation != _totpEncryptionService.LockGeneration) return;
+            await _totpEncryptionService.SetBiometricUnlockAsync(enable).ConfigureAwait(false);
             var configured = await _totpEncryptionService.HasBiometricKeyAsync().ConfigureAwait(false);
             await MainThread.InvokeOnMainThreadAsync(() =>
             {
@@ -809,7 +822,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
         finally
         {
-            if (unlockedHere) _totpEncryptionService.Lock();
+            if (unlockedHere && generation == _totpEncryptionService.LockGeneration) _totpEncryptionService.Lock();
             await MainThread.InvokeOnMainThreadAsync(() => IsAuthenticatorBiometricBusy = false).ConfigureAwait(false);
         }
     }
@@ -818,8 +831,8 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     {
         var isConfigured = await _appLockService.IsConfiguredAsync().ConfigureAwait(false);
         var isUnlocked = _appLockService.IsUnlocked;
-        var canUseBiometric = await _biometricAuthenticationService.IsAvailableAsync(cancellationToken).ConfigureAwait(false);
-        var isBiometricConfigured = isConfigured && await _appLockService.IsBiometricConfiguredAsync().ConfigureAwait(false);
+        var canUseBiometric = await ReadBiometricOptionAsync(() => _biometricAuthenticationService.IsAvailableAsync(cancellationToken)).ConfigureAwait(false);
+        var isBiometricConfigured = isConfigured && await ReadBiometricOptionAsync(_appLockService.IsBiometricConfiguredAsync).ConfigureAwait(false);
 
         await MainThread.InvokeOnMainThreadAsync(() =>
         {
@@ -1067,6 +1080,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         var wasLocked = !_vaultService.IsUnlocked;
         var current = CurrentMasterPassword;
         var replacement = NewMasterPassword;
+        var enableBiometric = EnableBiometric && CanUseBiometric;
         try
         {
             IsPasswordChangeBusy = true;
@@ -1099,7 +1113,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             await _vaultService.ChangeMasterPasswordAsync(current, replacement, false).ConfigureAwait(false);
             var biometricConfigured = false;
             var biometricFailed = false;
-            if (EnableBiometric && CanUseBiometric)
+            if (enableBiometric)
             {
                 try
                 {
@@ -1146,55 +1160,60 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
 
     private async Task ChangeAuthenticatorPasswordAsync()
     {
-        if (IsAuthenticatorPasswordChangeBusy)
+        if (IsAuthenticatorPasswordChangeBusy || IsAuthenticatorBiometricBusy)
         {
             return;
         }
 
+        var current = CurrentAuthenticatorPassword;
+        var replacement = NewAuthenticatorPassword;
+        var confirmation = ConfirmAuthenticatorPassword;
+        var generation = _totpEncryptionService.LockGeneration;
         try
         {
             IsAuthenticatorPasswordChangeBusy = true;
             ClearAuthenticatorPasswordFeedback();
 
-            if (string.IsNullOrWhiteSpace(NewAuthenticatorPassword))
+            if (string.IsNullOrWhiteSpace(replacement))
             {
                 ChangeAuthenticatorPasswordError = "Bitte gib ein neues Authenticator-Passwort ein.";
                 return;
             }
 
-            if (!string.Equals(NewAuthenticatorPassword, ConfirmAuthenticatorPassword, StringComparison.Ordinal))
+            if (!string.Equals(replacement, confirmation, StringComparison.Ordinal))
             {
                 ChangeAuthenticatorPasswordError = "Die Passwörter stimmen nicht überein.";
                 return;
             }
 
+            var configured = await _totpEncryptionService.HasPasswordAsync();
+            if (!_appLockService.IsUnlocked || generation != _totpEncryptionService.LockGeneration) return;
+            if (configured && string.IsNullOrWhiteSpace(current))
+            {
+                ChangeAuthenticatorPasswordError = "Bitte gib dein aktuelles Authenticator-Passwort ein.";
+                return;
+            }
+
             try
             {
-                if (await _totpEncryptionService.HasPasswordAsync().ConfigureAwait(false))
-                {
-                    if (!await _totpEncryptionService.UnlockWithPasswordAsync(CurrentAuthenticatorPassword))
-                    {
-                        ChangeAuthenticatorPasswordError = "Das aktuelle Passwort ist falsch.";
-                        return;
-                    }
-
-                    await _totpEncryptionService.ChangePasswordAsync(CurrentAuthenticatorPassword, NewAuthenticatorPassword).ConfigureAwait(false);
-                }
+                // ChangePasswordAsync checks the current password through the attempt gate.
+                if (configured)
+                    await _totpEncryptionService.ChangePasswordAsync(current, replacement).ConfigureAwait(false);
                 else
-                {
-                    await _totpEncryptionService.SetupPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false);
-                }
+                    await _totpEncryptionService.SetupPasswordAsync(replacement).ConfigureAwait(false);
 
-                if (!await _totpEncryptionService.UnlockWithPasswordAsync(NewAuthenticatorPassword).ConfigureAwait(false))
+                if (!_appLockService.IsUnlocked || generation != _totpEncryptionService.LockGeneration) return;
+                if (!await _totpEncryptionService.UnlockWithPasswordAsync(replacement).ConfigureAwait(false))
                     throw new InvalidOperationException("Neue Einrichtung konnte nicht verifiziert werden.");
             }
             finally
             {
                 // Verification must not leave the Authenticator unlocked outside its own page.
-                if (_totpEncryptionService.IsUnlocked) _totpEncryptionService.Lock();
+                if (generation == _totpEncryptionService.LockGeneration && _totpEncryptionService.IsUnlocked)
+                    _totpEncryptionService.Lock();
             }
 
-            var biometricConfigured = await _totpEncryptionService.HasBiometricKeyAsync().ConfigureAwait(false);
+            var biometricConfigured = await ReadBiometricOptionAsync(_totpEncryptionService.HasBiometricKeyAsync).ConfigureAwait(false);
 
             await MainThread.InvokeOnMainThreadAsync(async () =>
             {
@@ -1229,43 +1248,31 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             return;
         }
 
+        var current = CurrentAppPassword;
+        var replacement = NewAppPassword;
+        var confirmation = ConfirmAppPassword;
+        var canUseBiometric = CanUseAppBiometric;
+        var enableBiometric = EnableAppBiometric;
         try
         {
             IsAppPasswordChangeBusy = true;
             ClearAppPasswordFeedback();
 
-            var isConfigured = await _appLockService.IsConfiguredAsync().ConfigureAwait(false);
-            if (isConfigured && !IsAppUnlocked)
-            {
-                if (string.IsNullOrWhiteSpace(CurrentAppPassword))
-                {
-                    ChangeAppPasswordError = "Bitte gib dein aktuelles App-Passwort ein.";
-                    return;
-                }
-
-                var unlocked = await _appLockService.UnlockAsync(CurrentAppPassword).ConfigureAwait(false);
-                if (!unlocked)
-                {
-                    ChangeAppPasswordError = "Das aktuelle Passwort ist falsch.";
-                    return;
-                }
-
-                await MainThread.InvokeOnMainThreadAsync(() => IsAppUnlocked = true).ConfigureAwait(false);
-            }
-
-            if (string.IsNullOrWhiteSpace(NewAppPassword))
+            if (string.IsNullOrWhiteSpace(replacement))
             {
                 ChangeAppPasswordError = "Bitte gib ein neues App-Passwort ein.";
                 return;
             }
 
-            if (!string.Equals(NewAppPassword, ConfirmAppPassword, StringComparison.Ordinal))
+            if (!string.Equals(replacement, confirmation, StringComparison.Ordinal))
             {
                 ChangeAppPasswordError = "Die Passwörter stimmen nicht überein.";
                 return;
             }
 
-            if (isConfigured && string.IsNullOrWhiteSpace(CurrentAppPassword))
+            var isConfigured = await _appLockService.IsConfiguredAsync();
+            if (isConfigured && !_appLockService.IsUnlocked) return;
+            if (isConfigured && string.IsNullOrWhiteSpace(current))
             {
                 ChangeAppPasswordError = "Bitte gib dein aktuelles App-Passwort ein.";
                 return;
@@ -1273,24 +1280,24 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
 
             if (!isConfigured)
             {
-                await _appLockService.SetupAsync(NewAppPassword, false).ConfigureAwait(false);
+                await _appLockService.SetupAsync(replacement, false).ConfigureAwait(false);
             }
             else
             {
-                await _appLockService.ChangePasswordAsync(CurrentAppPassword, NewAppPassword).ConfigureAwait(false);
+                await _appLockService.ChangePasswordAsync(current, replacement).ConfigureAwait(false);
             }
 
             var biometricFailed = false;
-            if (CanUseAppBiometric)
+            if (canUseBiometric && _appLockService.IsUnlocked)
             {
-                try { await _appLockService.EnableBiometricsAsync(EnableAppBiometric).ConfigureAwait(false); }
+                try { await _appLockService.EnableBiometricsAsync(enableBiometric).ConfigureAwait(false); }
                 catch { biometricFailed = true; }
             }
 
             await MainThread.InvokeOnMainThreadAsync(async () =>
             {
                 HasAppPassword = await _appLockService.IsConfiguredAsync().ConfigureAwait(false);
-                IsAppBiometricConfigured = await _appLockService.IsBiometricConfiguredAsync().ConfigureAwait(false);
+                IsAppBiometricConfigured = await ReadBiometricOptionAsync(_appLockService.IsBiometricConfiguredAsync).ConfigureAwait(false);
                 IsAppUnlocked = _appLockService.IsUnlocked;
                 CurrentAppPassword = string.Empty;
                 NewAppPassword = string.Empty;
@@ -1324,6 +1331,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         var wasLocked = !_dataVaultService.IsUnlocked;
         var current = CurrentDataVaultMasterPassword;
         var replacement = NewDataVaultMasterPassword;
+        var enableBiometric = EnableDataVaultBiometric && CanUseDataVaultBiometric;
         try
         {
             IsDataVaultPasswordChangeBusy = true;
@@ -1356,7 +1364,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
             await _dataVaultService.ChangeMasterPasswordAsync(current, replacement, false).ConfigureAwait(false);
             var biometricConfigured = false;
             var biometricFailed = false;
-            if (EnableDataVaultBiometric && CanUseDataVaultBiometric)
+            if (enableBiometric)
             {
                 try
                 {
@@ -1413,7 +1421,11 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     {
         if (_changeAuthenticatorPasswordCommand is not null)
         {
-            MainThread.BeginInvokeOnMainThread(_changeAuthenticatorPasswordCommand.ChangeCanExecute);
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                _changeAuthenticatorPasswordCommand.ChangeCanExecute();
+                _configureAuthenticatorBiometricCommand.ChangeCanExecute();
+            });
         }
     }
 
