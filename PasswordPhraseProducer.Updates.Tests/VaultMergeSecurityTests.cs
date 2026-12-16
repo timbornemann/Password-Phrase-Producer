@@ -1,10 +1,47 @@
 using Password_Phrase_Producer.Services.Vault;
+using Password_Phrase_Producer.Models;
+using System.Text.Json;
 using Xunit;
 
 namespace PasswordPhraseProducer.Updates.Tests;
 
 public sealed class VaultMergeSecurityTests
 {
+    [Fact]
+    public void SameRevisionDeletionSurvivesMergeInEitherDirectionAndDuplicateIds()
+    {
+        var current = new PasswordVaultEntry();
+        var deleted = current.Clone();
+        deleted.IsDeleted = true;
+        var merge = new VaultMergeService();
+        Assert.True(Assert.Single(merge.MergeEntries<PasswordVaultEntry>([current], [deleted]).MergedEntries).IsDeleted);
+        Assert.True(Assert.Single(merge.MergeEntries<PasswordVaultEntry>([deleted], [current]).MergedEntries).IsDeleted);
+        Assert.True(Assert.Single(merge.MergeEntries<PasswordVaultEntry>([], [current, deleted]).MergedEntries).IsDeleted);
+        current.ModifiedAt = deleted.ModifiedAt.AddTicks(1);
+        Assert.False(Assert.Single(merge.MergeEntries<PasswordVaultEntry>([deleted], [current]).MergedEntries).IsDeleted);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"entries\":null}")]
+    [InlineData("{\"entries\":[null]}")]
+    public void InvalidDataSnapshotIsNotAnEmptyVault(string json)
+    {
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(json, options));
+        Assert.Empty(JsonSerializer.Deserialize<PasswordVaultSnapshotDto>("{\"entries\":[]}", options)!.Entries);
+    }
+
+    [Fact]
+    public void IncompleteSyncDocumentCannotSilentlyOverwriteMissingSections()
+    {
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        const string missing = """{"passwordVault":[],"authenticator":[]}""";
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<SyncModels.ExternalVaultContent>(missing, options));
+        const string complete = """{"passwordVault":[],"dataVault":[],"authenticator":[]}""";
+        Assert.Empty(JsonSerializer.Deserialize<SyncModels.ExternalVaultContent>(complete, options)!.DataVault);
+    }
+
     [Fact]
     public void DuplicateIdsFromBackupKeepOnlyNewestEntry()
     {

@@ -36,6 +36,24 @@ public class MergeResult<T>
 /// </summary>
 public class VaultMergeService
 {
+    // Synced revisions may originate on a device whose clock is ahead of this one.
+    internal static DateTimeOffset NextRevision(DateTimeOffset previous)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now > previous) return now;
+        if (previous == DateTimeOffset.MaxValue)
+            throw new InvalidDataException("Der Änderungszeitpunkt des Eintrags ist ungültig.");
+        return previous.ToUniversalTime().AddTicks(1);
+    }
+
+    // A replay of the same revision must not resurrect a deleted entry.
+    private static bool PreferIncoming<T>(T current, T incoming, Func<T, DateTimeOffset> timestamp)
+    {
+        var comparison = timestamp(incoming).CompareTo(timestamp(current));
+        return comparison > 0 || comparison == 0 &&
+            current is IDeletable { IsDeleted: false } && incoming is IDeletable { IsDeleted: true };
+    }
+
     /// <summary>
     /// Merges incoming entries with existing entries based on ID and modification timestamp.
     /// </summary>
@@ -45,89 +63,7 @@ public class VaultMergeService
     /// <returns>Merge result containing the merged list and statistics</returns>
     public MergeResult<T> MergeEntries<T>(IList<T> existing, IList<T> incoming)
         where T : IIdentifiable, ITimestamped
-    {
-        var result = new MergeResult<T>();
-        existing = (existing ?? Array.Empty<T>()).GroupBy(entry => entry.Id)
-            .Select(group => group.Aggregate((best, next) => next.ModifiedAt > best.ModifiedAt ? next : best)).ToList();
-        incoming = (incoming ?? Array.Empty<T>()).GroupBy(entry => entry.Id)
-            .Select(group => group.Aggregate((best, next) => next.ModifiedAt > best.ModifiedAt ? next : best)).ToList();
-        
-        // Handle null or empty inputs defensively
-        if (existing is null || existing.Count == 0)
-        {
-            // No existing entries - just add all incoming entries
-            result.MergedEntries.AddRange(incoming ?? new List<T>());
-            result.AddedCount = incoming?.Count ?? 0;
-            return result;
-        }
-        
-        if (incoming is null || incoming.Count == 0)
-        {
-            // No incoming entries - keep all existing entries
-            result.MergedEntries.AddRange(existing);
-            result.UnchangedCount = existing.Count;
-            return result;
-        }
-        
-        // Build dictionary of existing entries, handling potential duplicates by keeping the first occurrence
-        var existingDict = new Dictionary<Guid, T>();
-        foreach (var entry in existing)
-        {
-            if (!existingDict.ContainsKey(entry.Id))
-            {
-                existingDict[entry.Id] = entry;
-            }
-        }
-        
-        var processedIds = new HashSet<Guid>();
-
-        // Process incoming entries
-        foreach (var incomingEntry in incoming)
-        {
-            processedIds.Add(incomingEntry.Id);
-
-            if (existingDict.TryGetValue(incomingEntry.Id, out var existingEntry))
-            {
-                // Entry exists in both - compare timestamps
-                if (incomingEntry.ModifiedAt > existingEntry.ModifiedAt)
-                {
-                    // Incoming is newer
-                    result.MergedEntries.Add(incomingEntry);
-                    result.UpdatedCount++;
-                }
-                else
-                {
-                    // Existing is same or newer
-                    result.MergedEntries.Add(existingEntry);
-                    result.UnchangedCount++;
-                }
-            }
-            else
-            {
-                // New entry from incoming (could be a regular new item OR a deleted item from another device)
-                result.MergedEntries.Add(incomingEntry);
-                result.AddedCount++;
-            }
-        }
-
-        // Add entries that only exist in existing (not in incoming)
-        foreach (var existingEntry in existing)
-        {
-            if (!processedIds.Contains(existingEntry.Id))
-            {
-                // If it's missing in incoming, it might mean it was deleted on the other side?
-                // BUT: In our new soft-delete model, deletions are explicit.
-                // If the other side deleted it, they would send an IDeletable with IsDeleted=true.
-                // If they just don't have it (e.g. new device), we should send it to them.
-                // So, keeping it (adding to result) is correct.
-                
-                result.MergedEntries.Add(existingEntry);
-                result.UnchangedCount++;
-            }
-        }
-
-        return result;
-    }
+        => MergeEntries(existing, incoming, entry => entry.Id, entry => entry.ModifiedAt);
 
     /// <summary>
     /// Simple merge for entities without the full interface - uses Func delegates for property access.
@@ -140,9 +76,9 @@ public class VaultMergeService
     {
         var result = new MergeResult<T>();
         existing = (existing ?? Array.Empty<T>()).GroupBy(idSelector)
-            .Select(group => group.Aggregate((best, next) => timestampSelector(next) > timestampSelector(best) ? next : best)).ToList();
+            .Select(group => group.Aggregate((best, next) => PreferIncoming(best, next, timestampSelector) ? next : best)).ToList();
         incoming = (incoming ?? Array.Empty<T>()).GroupBy(idSelector)
-            .Select(group => group.Aggregate((best, next) => timestampSelector(next) > timestampSelector(best) ? next : best)).ToList();
+            .Select(group => group.Aggregate((best, next) => PreferIncoming(best, next, timestampSelector) ? next : best)).ToList();
         
         // Handle null or empty inputs defensively
         if (existing is null || existing.Count == 0)
@@ -181,7 +117,7 @@ public class VaultMergeService
 
             if (existingDict.TryGetValue(id, out var existingEntry))
             {
-                if (timestampSelector(incomingEntry) > timestampSelector(existingEntry))
+                if (PreferIncoming(existingEntry, incomingEntry, timestampSelector))
                 {
                     result.MergedEntries.Add(incomingEntry);
                     result.UpdatedCount++;

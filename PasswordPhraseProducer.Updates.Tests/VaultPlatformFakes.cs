@@ -54,6 +54,7 @@ namespace PasswordPhraseProducer.Updates.Tests
     {
         private byte[]? _bytes;
         public int Accesses { get; private set; }
+        public Action? BeforeWrite { get; set; }
         public Task<string?> PickAndPersistFileAsync() => Task.FromResult<string?>("shared");
         public Task<string?> CreateAndPersistFileAsync(string defaultName) => Task.FromResult<string?>("shared");
         public Task<Stream> OpenReadAsync(string path)
@@ -64,6 +65,7 @@ namespace PasswordPhraseProducer.Updates.Tests
         public Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
         {
             Accesses++;
+            BeforeWrite?.Invoke();
             _bytes = contents.ToArray();
             return Task.CompletedTask;
         }

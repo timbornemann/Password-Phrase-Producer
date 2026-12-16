@@ -601,6 +601,8 @@ public class SynchronizationService : ISynchronizationService
         var file = JsonSerializer.Deserialize<ExternalVaultFile>(json, _jsonOptions);
         if (file == null) throw new InvalidDataException("Invalid sync file.");
         ValidateHeader(file.Header);
+        if (!CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(file.Header.Verifier), CreateVerifier(key)))
+            throw new InvalidDataException("Der Schlüssel passt nicht zum Header der Synchronisationsdatei.");
 
         if (string.IsNullOrEmpty(file.CipherText)) throw new InvalidDataException("Sync file has no content (CipherText empty).");
 
@@ -612,7 +614,9 @@ public class SynchronizationService : ISynchronizationService
         {
             var content = JsonSerializer.Deserialize<ExternalVaultContent>(plainBytes, _jsonOptions)
                           ?? throw new InvalidDataException("Sync file content is invalid.");
-            if (content.PasswordVault is null || content.DataVault is null || content.Authenticator is null)
+            if (content.PasswordVault is null || content.DataVault is null || content.Authenticator is null ||
+                content.PasswordVault.Any(entry => entry is null) || content.DataVault.Any(entry => entry is null) ||
+                content.Authenticator.Any(entry => entry is null))
                 throw new InvalidDataException("Sync file content is incomplete.");
             return (file.Header, content);
         }
@@ -638,7 +642,7 @@ public class SynchronizationService : ISynchronizationService
 
     private static void ValidateHeader(ExternalVaultHeader header)
     {
-        if (header.Version is not (1 or 2) || header.Iterations is < 10_000 or > 1_000_000 ||
+        if (header is null || header.Version is not (1 or 2) || header.Iterations is < 10_000 or > 1_000_000 ||
             !TryDecodeLength(header.Salt, SaltSize) || !TryDecodeLength(header.Verifier, 32))
             throw new InvalidDataException("Sync file header is invalid.");
     }

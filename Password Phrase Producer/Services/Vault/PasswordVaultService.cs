@@ -673,8 +673,7 @@ public class PasswordVaultService
                 entry.PasswordChangedAt = string.IsNullOrEmpty(entry.Password) ? null
                     : current is null || !string.Equals(entry.Password, current.Password, StringComparison.Ordinal)
                         ? now : PasswordAgePolicy.LastKnownChange(current) ?? now;
-                entry.ModifiedAt = now > (current?.ModifiedAt ?? default)
-                    ? now : current!.ModifiedAt.AddTicks(1);
+                entry.ModifiedAt = VaultMergeService.NextRevision(current?.ModifiedAt ?? default);
                 entry.IsDeleted = false; // Ensure it's not marked as deleted if we update/add it
 
                 if (existingIndex >= 0)
@@ -686,30 +685,7 @@ public class PasswordVaultService
                     entries.Add(entry.Clone());
                 }
 
-                // Persist before attempting network I/O so a saved pending password survives interruption.
-                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-                if (isSyncConfigured && !isReadOnlySync)
-                {
-                    try
-                    {
-                        await _syncService.SyncPasswordVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                        Preferences.Set("PasswordVaultLastSync", DateTime.Now);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception ex)
-                    {
-                        if (!isReadOnlySync)
-                        {
-                            // Sync failed, just save local
-                            MainThread.BeginInvokeOnMainThread(async () =>
-                            {
-                                await Application.Current.MainPage.DisplayAlert("Sync Error", $"Fehler beim Synchronisieren: {ex.Message}", "OK");
-                            });
-                        }
-                    }
-                }
-
-                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 var saved = entries.FirstOrDefault(e => e.Id == entry.Id && !e.IsDeleted);
                 MessagingCenter.Send(this, VaultMessages.EntriesChanged);
                 if (saved is null || saved.ModifiedAt != entry.ModifiedAt)
@@ -752,32 +728,9 @@ public class PasswordVaultService
 
                 if (entry != null)
                 {
-                    // Soft delete
                     entry.IsDeleted = true;
-                    entry.ModifiedAt = DateTimeOffset.UtcNow;
-
-                    if (isSyncConfigured)
-                    {
-                        try
-                        {
-                            if (!isReadOnlySync)
-                            {
-                                await _syncService.SyncPasswordVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                            }
-                            Preferences.Set("PasswordVaultLastSync", DateTime.Now);
-                        }
-                        catch (Exception ex)
-                        {
-                            if (!isReadOnlySync)
-                            {
-                                MainThread.BeginInvokeOnMainThread(async () =>
-                                {
-                                    await Application.Current.MainPage.DisplayAlert("Sync Error", $"Fehler beim Synchronisieren: {ex.Message}", "OK");
-                                });
-                            }
-                        }
-                    }
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                    entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
+                    await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -792,6 +745,35 @@ public class PasswordVaultService
             dataOperation.Failed();
             throw;
         }
+    }
+
+    private async Task SaveChangesAsync(List<PasswordVaultEntry> entries, bool isSyncConfigured,
+        bool isReadOnlySync, CancellationToken cancellationToken)
+    {
+        // Commit locally before attempting an upload, including deletions.
+        await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+        if (!isSyncConfigured) return;
+        if (!isReadOnlySync)
+        {
+            try
+            {
+                await _syncService.SyncPasswordVaultAsync(entries, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                MainThread.BeginInvokeOnMainThread(async () =>
+                {
+                    if (Application.Current?.MainPage is Page page)
+                        await page.DisplayAlert("Synchronisation", $"Lokal gespeichert. Die Synchronisation ist fehlgeschlagen: {ex.Message}", "OK");
+                });
+                return;
+            }
+
+            // The sync provider may have merged additional remote entries.
+            await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+        }
+        Preferences.Set("PasswordVaultLastSync", DateTime.Now);
     }
 
     public async Task SyncNowAsync(CancellationToken cancellationToken = default)
@@ -1458,12 +1440,8 @@ public class PasswordVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                // Note: Since I didn't see explicit definition of VaultMergeService or MergeResult in the file view, (only saw usage in Step 64),
-                // I assume they are in this file or imported.
-                // Wait, VaultMergeService usage was in Step 64. So it must be there.
                 var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var mergeService = new VaultMergeService();
-                var result = mergeService.MergeEntries(existingEntries, incomingEntries);
+                var result = _vaultMergeService.MergeEntries(existingEntries, incomingEntries);
 
                 await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
                 return result;
@@ -1493,31 +1471,28 @@ public class PasswordVaultService
                       ?? throw new InvalidOperationException("Ungültiges Backup-Format.");
 
             var cipher = Convert.FromBase64String(dto.CipherText);
-
-            // Decrypt with metadata from DTO? The original code logic in step 64 seemed to assume key reuse or something.
-            // I will copy Step 64 logic.
-
+            byte[] decryptedBytes;
             try
             {
-                var decryptedBytes = await DecryptAsync(cipher, cancellationToken).ConfigureAwait(false);
-                if (decryptedBytes.Length == 0)
-                {
-                    throw new InvalidOperationException("Entschlüsselung fehlgeschlagen. Möglicherweise unterschiedliche Passwörter.");
-                }
-
-                var snapshot = PasswordVaultSnapshotCodec.Read(decryptedBytes, _jsonOptions);
-                if (snapshot?.Entries is null)
-                {
-                    return;
-                }
-
-                var incomingEntries = snapshot.Entries.Select(e => e.ToModel()).ToList();
-                await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
+                decryptedBytes = await DecryptAsync(cipher, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (CryptographicException ex)
             {
-                throw new InvalidOperationException($"Merge fehlgeschlagen: {ex.Message}");
+                throw new InvalidOperationException("Die Sicherung lässt sich mit dem Tresorschlüssel nicht entschlüsseln.", ex);
             }
+
+            List<PasswordVaultEntry> incomingEntries;
+            try
+            {
+                var snapshot = PasswordVaultSnapshotCodec.Read(decryptedBytes, _jsonOptions);
+                incomingEntries = snapshot.Entries.Select(e => e.ToModel()).ToList();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decryptedBytes);
+            }
+
+            await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
 
             MessagingCenter.Send(this, VaultMessages.EntriesChanged);
         }

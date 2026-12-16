@@ -651,14 +651,28 @@ public class DataVaultService
             try
             {
                 var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
                 var isSyncConfigured = await _syncService.IsConfiguredAsync().ConfigureAwait(false);
                 var isReadOnlySync = isSyncConfigured && await IsReadOnlySyncAsync().ConfigureAwait(false);
-
-                if (isReadOnlySync)
+                if (isSyncConfigured)
                 {
-                    await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    existingIndex = entries.FindIndex(e => e.Id == entry.Id);
+                    try
+                    {
+                        await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or System.Net.Http.HttpRequestException)
+                    {
+                        // Allow editing the local copy while the sync provider is offline.
+                        isSyncConfigured = false;
+                    }
+                }
+
+                var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
+                var current = existingIndex < 0 ? null : entries[existingIndex];
+                if (current is not null && (current.IsDeleted || current.ModifiedAt != entry.ModifiedAt))
+                {
+                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                    MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
+                    throw new VaultEntryConflictException();
                 }
 
                 if (entry.Id == Guid.Empty)
@@ -666,8 +680,8 @@ public class DataVaultService
                     entry.Id = Guid.NewGuid();
                 }
 
-                entry.ModifiedAt = DateTimeOffset.UtcNow;
-                entry.IsDeleted = false; // Ensure it's revived if it was deleted
+                entry.ModifiedAt = VaultMergeService.NextRevision(current?.ModifiedAt ?? default);
+                entry.IsDeleted = false;
 
                 if (existingIndex >= 0)
                 {
@@ -678,29 +692,9 @@ public class DataVaultService
                     entries.Add(entry.Clone());
                 }
 
-                if (isSyncConfigured)
-                {
-                    try
-                    {
-                        if (!isReadOnlySync)
-                        {
-                            await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                        }
-                        Preferences.Set("DataVaultLastSync", DateTime.Now);
-                    }
-                    catch (Exception ex)
-                    {
-                        if (!isReadOnlySync)
-                        {
-                             MainThread.BeginInvokeOnMainThread(async () =>
-                             {
-                                 await Application.Current.MainPage.DisplayAlert("Sync Error", $"Fehler beim Synchronisieren (Data): {ex.Message}", "OK");
-                             });
-                        }
-                    }
-                }
-
-                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
+                if (!entries.Any(e => e.Id == entry.Id && !e.IsDeleted && e.ModifiedAt == entry.ModifiedAt))
+                    throw new VaultEntryConflictException();
             }
             finally
             {
@@ -739,32 +733,9 @@ public class DataVaultService
 
                 if (entry != null)
                 {
-                    // Soft delete
                     entry.IsDeleted = true;
-                    entry.ModifiedAt = DateTimeOffset.UtcNow;
-
-                    if (isSyncConfigured)
-                    {
-                        try
-                        {
-                            if (!isReadOnlySync)
-                            {
-                                await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                            }
-                            Preferences.Set("DataVaultLastSync", DateTime.Now);
-                        }
-                        catch (Exception ex)
-                        {
-                            if (!isReadOnlySync)
-                            {
-                                 MainThread.BeginInvokeOnMainThread(async () =>
-                                 {
-                                     await Application.Current.MainPage.DisplayAlert("Sync Error", $"Fehler beim Synchronisieren (Data): {ex.Message}", "OK");
-                                 });
-                            }
-                        }
-                    }
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                    entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
+                    await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -779,6 +750,35 @@ public class DataVaultService
             dataOperation.Failed();
             throw;
         }
+    }
+
+    private async Task SaveChangesAsync(List<PasswordVaultEntry> entries, bool isSyncConfigured,
+        bool isReadOnlySync, CancellationToken cancellationToken)
+    {
+        // Commit locally before attempting an upload, including deletions.
+        await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+        if (!isSyncConfigured) return;
+        if (!isReadOnlySync)
+        {
+            try
+            {
+                await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                MainThread.BeginInvokeOnMainThread(async () =>
+                {
+                    if (Application.Current?.MainPage is Page page)
+                        await page.DisplayAlert("Synchronisation", $"Lokal gespeichert. Die Synchronisation ist fehlgeschlagen: {ex.Message}", "OK");
+                });
+                return;
+            }
+
+            // The sync provider may have merged additional remote entries.
+            await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+        }
+        Preferences.Set("DataVaultLastSync", DateTime.Now);
     }
 
     public async Task SyncNowAsync(CancellationToken cancellationToken = default)
@@ -1112,6 +1112,8 @@ public class DataVaultService
                 var dto = JsonSerializer.Deserialize<EncryptedVaultFileDto>(json, _jsonOptions);
                 if (dto is not null && !string.IsNullOrWhiteSpace(dto.CipherText))
                 {
+                    if (dto.Version != VaultFileFormatVersion)
+                        throw new InvalidDataException("Dieser Datentresor benötigt eine neuere App-Version.");
                     var cipher = Convert.FromBase64String(dto.CipherText);
                     return new VaultFileContent(cipher, dto.PasswordSalt, dto.PasswordVerifier, dto.Pbkdf2Iterations, rawContent);
                 }
@@ -1404,8 +1406,7 @@ public class DataVaultService
             try
             {
                 var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var mergeService = new VaultMergeService();
-                var result = mergeService.MergeEntries(existingEntries, incomingEntries);
+                var result = _vaultMergeService.MergeEntries(existingEntries, incomingEntries);
 
                 await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
                 return result;
@@ -1435,28 +1436,29 @@ public class DataVaultService
                       ?? throw new InvalidOperationException("Ungültiges Backup-Format.");
 
             var cipher = Convert.FromBase64String(dto.CipherText);
-
+            byte[] decryptedBytes;
             try
             {
-                var decryptedBytes = await DecryptAsync(cipher, cancellationToken).ConfigureAwait(false);
-                if (decryptedBytes.Length == 0)
-                {
-                    throw new InvalidOperationException("Entschlüsselung fehlgeschlagen. Möglicherweise unterschiedliche Passwörter.");
-                }
-
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions);
-                if (snapshot?.Entries is null)
-                {
-                    return;
-                }
-
-                var incomingEntries = snapshot.Entries.Select(e => e.ToModel()).ToList();
-                await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
+                decryptedBytes = await DecryptAsync(cipher, cancellationToken).ConfigureAwait(false);
             }
-            catch
+            catch (CryptographicException ex)
             {
-                throw new InvalidOperationException("Merge fehlgeschlagen. Die Passwörter der Backups müssen übereinstimmen.");
+                throw new InvalidOperationException("Die Sicherung lässt sich mit dem Tresorschlüssel nicht entschlüsseln.", ex);
             }
+
+            List<PasswordVaultEntry> incomingEntries;
+            try
+            {
+                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions)
+                    ?? throw new InvalidDataException("Die Sicherung enthält keinen gültigen Datentresor.");
+                incomingEntries = snapshot.Entries.Select(e => e.ToModel()).ToList();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decryptedBytes);
+            }
+
+            await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
 
             MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
         }
