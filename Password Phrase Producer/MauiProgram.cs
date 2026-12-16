@@ -124,6 +124,8 @@ public static class MauiProgram
         builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Windows.Services.WindowsSyncFileService>();
 #elif ANDROID
         builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Android.Services.AndroidSyncFileService>();
+#else
+        builder.Services.AddSingleton<Services.Storage.ISyncFileService, Services.Storage.UnsupportedSyncFileService>();
 #endif
 
         return builder.Build();

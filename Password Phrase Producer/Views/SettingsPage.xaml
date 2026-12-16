@@ -613,6 +613,11 @@
                     BackgroundColor="{StaticResource BackgroundCard}"
                     Padding="14"
                     StrokeThickness="1" Stroke="{StaticResource BorderDefaultBrush}">
+                    <Border.IsVisible>
+                        <OnPlatform x:TypeArguments="x:Boolean" Default="True">
+                            <On Platform="iOS, MacCatalyst" Value="False" />
+                        </OnPlatform>
+                    </Border.IsVisible>
                     <Border.StrokeShape>
                         <RoundRectangle CornerRadius="6" />
                     </Border.StrokeShape>
