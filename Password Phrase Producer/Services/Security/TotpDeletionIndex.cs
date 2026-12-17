@@ -11,7 +11,7 @@ internal static class TotpDeletionIndex
 {
     private const string IndexFileName = "totp_deletions.json.enc";
     private const string DataFileName = "totp_data.json.enc";
-    private sealed record Index(byte[] SnapshotHash, Dictionary<Guid, DateTimeOffset> Revisions);
+    private sealed record Index(byte[] SnapshotHash, Dictionary<Guid, DateTimeOffset> Revisions, Guid[]? Active);
 
     internal static async Task UpdateAsync(ISecureFileService files, IReadOnlyList<TotpEntry> entries, byte[] encryptedSnapshot)
     {
@@ -28,13 +28,15 @@ internal static class TotpDeletionIndex
             foreach (var entry in entries)
                 if (!entry.IsDeleted) deleted.Remove(entry.Id);
 
-            if (deleted.Count == 0 || encryptedSnapshot.Length == 0)
+            var active = entries.GroupBy(x => x.Id).Where(g => g.Key != Guid.Empty && g.Count() == 1 && !g.First().IsDeleted)
+                .Select(g => g.Key).ToArray();
+            if ((deleted.Count == 0 && active.Length == 0) || encryptedSnapshot.Length == 0)
             {
                 Clear(files);
                 return;
             }
 
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Index(SHA256.HashData(encryptedSnapshot), deleted));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Index(SHA256.HashData(encryptedSnapshot), deleted, active));
             try
             {
                 await files.WriteAllBytesAsync(Path.Combine(FileSystem.AppDataDirectory, IndexFileName), bytes)
@@ -57,6 +59,13 @@ internal static class TotpDeletionIndex
 
     internal static async Task<IReadOnlyDictionary<Guid, DateTimeOffset>?> ReadCurrentAsync(
         ISecureFileService files, string directory, CancellationToken cancellationToken)
+        => (await ReadIndexAsync(files, directory, cancellationToken).ConfigureAwait(false))?.Revisions;
+
+    internal static async Task<bool> IsActiveAsync(ISecureFileService files, string directory, Guid id, CancellationToken token)
+        => (await ReadIndexAsync(files, directory, token).ConfigureAwait(false))?.Active?.Contains(id) == true;
+
+    private static async Task<Index?> ReadIndexAsync(
+        ISecureFileService files, string directory, CancellationToken cancellationToken)
     {
         var indexPath = Path.Combine(directory, IndexFileName);
         var dataPath = Path.Combine(directory, DataFileName);
@@ -66,7 +75,7 @@ internal static class TotpDeletionIndex
         Index? index;
         try { index = JsonSerializer.Deserialize<Index>(bytes); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
-        if (index?.SnapshotHash is not { Length: 32 } || index.Revisions is not { Count: > 0 } ||
+        if (index?.SnapshotHash is not { Length: 32 } || index.Revisions == null ||
             index.Revisions.Any(pair => pair.Key == Guid.Empty || pair.Value == default)) return null;
 
         // The TOTP store is separately encrypted. A restore, reset or interrupted cache
@@ -74,6 +83,6 @@ internal static class TotpDeletionIndex
         await using var stream = new FileStream(dataPath, FileMode.Open, FileAccess.Read,
             FileShare.Read | FileShare.Delete, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var actual = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return CryptographicOperations.FixedTimeEquals(actual, index.SnapshotHash) ? index.Revisions : null;
+        return CryptographicOperations.FixedTimeEquals(actual, index.SnapshotHash) ? index : null;
     }
 }
