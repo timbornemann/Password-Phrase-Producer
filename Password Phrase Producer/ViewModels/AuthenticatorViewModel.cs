@@ -183,7 +183,7 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         return code;
     }
 
-    private async Task LoadEntriesAsync()
+    internal async Task LoadEntriesAsync()
     {
         if (!_isActive || !_totpService.IsUnlocked) return;
         var generation = Interlocked.Increment(ref _loadGeneration);

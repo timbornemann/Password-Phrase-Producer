@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentView xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
+             x:Class="Password_Phrase_Producer.Views.Dialogs.VaultTrashDialog"
+             AutomationId="VaultTrashDialog" BackgroundColor="{StaticResource BackgroundOverlay}"
+             ZIndex="2100" Padding="12" IsVisible="False">
+    <Border MaximumWidthRequest="600" MaximumHeightRequest="720" Padding="16"
+            BackgroundColor="{StaticResource BackgroundCard}" Stroke="{StaticResource BorderDefaultBrush}"
+            StrokeShape="RoundRectangle 8">
+        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <VerticalStackLayout Spacing="3">
+                    <Label x:Name="TitleText" Text="Papierkorb" FontSize="19" FontAttributes="Bold"
+                           SemanticProperties.HeadingLevel="Level1" TextColor="{StaticResource TextPrimary}" />
+                    <Label x:Name="Subtitle" FontSize="13" TextColor="{StaticResource TextSecondary}" />
+                </VerticalStackLayout>
+                <ActivityIndicator x:Name="Loading" Grid.Column="1" Color="{StaticResource BrandAccent}" />
+            </Grid>
+            <Label x:Name="Status" Grid.Row="1" IsVisible="False" FontSize="13"
+                   TextColor="{StaticResource BrandAccent}" />
+            <Grid Grid.Row="2" x:Name="ListPanel" RowDefinitions="*,Auto" RowSpacing="10">
+                <CollectionView x:Name="Versions" SelectionMode="Single" SelectionChanged="OnSelected"
+                                AutomationId="TrashVersions">
+                    <CollectionView.EmptyView>
+                        <Label Text="Der Papierkorb ist leer." Margin="0,24" HorizontalTextAlignment="Center"
+                               TextColor="{StaticResource TextSecondary}" FontSize="15" />
+                    </CollectionView.EmptyView>
+                    <CollectionView.ItemTemplate>
+                        <DataTemplate x:DataType="dialogs:ArchiveRow">
+                            <Border Padding="12" Margin="0,0,0,8" StrokeThickness="0" StrokeShape="RoundRectangle 6"
+                                    BackgroundColor="{StaticResource BackgroundInput}">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                    <VerticalStackLayout Spacing="4">
+                                        <Label Text="{Binding Title}" FontAttributes="Bold" MaxLines="2"
+                                               LineBreakMode="TailTruncation" TextColor="{StaticResource TextPrimary}" />
+                                        <Label Text="{Binding Event}" FontSize="13" TextColor="{StaticResource BrandAccent}" />
+                                        <Label Text="{Binding Origin}" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                                        <Label Text="{Binding Expiry}" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                                    </VerticalStackLayout>
+                                    <Image Grid.Column="1" Source="chevronright.png" WidthRequest="14" HeightRequest="14" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </CollectionView.ItemTemplate>
+                </CollectionView>
+                <Button x:Name="ClearButton" Grid.Row="1" Style="{StaticResource SecondaryButtonStyle}"
+                        TextColor="{StaticResource BrandError}" Text="Papierkorb leeren" Clicked="OnClear" />
+            </Grid>
+            <ScrollView x:Name="Review" Grid.Row="2" IsVisible="False">
+                <VerticalStackLayout Spacing="12">
+                    <Label x:Name="EntryTitle" FontSize="16" FontAttributes="Bold" TextColor="{StaticResource TextPrimary}" />
+                    <Label x:Name="Explanation" FontSize="14" TextColor="{StaticResource TextSecondary}" />
+                    <Label x:Name="Changes" FontSize="14" TextColor="{StaticResource TextPrimary}" />
+                    <Grid x:Name="TargetPanel" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                        <CheckBox x:Name="AllowTargets" SemanticProperties.Description="Autofill-Ziele erneut freigeben" />
+                        <Label x:Name="TargetList" Grid.Column="1" FontSize="13" VerticalOptions="Center"
+                               TextColor="{StaticResource TextPrimary}" LineBreakMode="CharacterWrap" />
+                    </Grid>
+                    <Grid x:Name="CodePanel" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                        <CheckBox x:Name="AllowCodes" SemanticProperties.Description="Frühere Backup-Code-Liste übernehmen" />
+                        <Label Grid.Column="1" FontSize="13" TextColor="{StaticResource TextPrimary}" VerticalOptions="Center"
+                               Text="Die aktuelle Backup-Code-Liste durch die frühere Liste ersetzen. Alte Codes können ungültig sein." />
+                    </Grid>
+                    <Button x:Name="RestoreButton" Text="Wiederherstellen" Style="{StaticResource PrimaryButtonStyle}"
+                            AutomationId="TrashRestore" Clicked="OnRestore" />
+                    <Button x:Name="DeleteButton" Text="Endgültig löschen" Style="{StaticResource SecondaryButtonStyle}"
+                            TextColor="{StaticResource BrandError}" Clicked="OnDelete" />
+                    <Button x:Name="ConfirmDelete" Text="Endgültig löschen" Style="{StaticResource PrimaryButtonStyle}"
+                            BackgroundColor="{StaticResource BrandDanger}" Clicked="OnConfirmDelete" />
+                </VerticalStackLayout>
+            </ScrollView>
+            <Button x:Name="BackButton" Grid.Row="3" Text="Schließen" Clicked="OnBack"
+                    Style="{StaticResource SecondaryButtonStyle}" />
+        </Grid>
+    </Border>
+</ContentView>

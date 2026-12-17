@@ -1,4 +1,5 @@
 using CommunityToolkit.Maui.Views;
+using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.ViewModels;
 using Password_Phrase_Producer.Views.Dialogs;
@@ -94,10 +95,19 @@ public partial class AuthenticatorPage : ContentPage
         }
     }
 
+    private async void OnTrashClicked(object? sender, EventArgs e)
+    {
+        if (!_encryptionService.IsUnlocked) return;
+        await TrashDialog.OpenAsync(VaultKind.Authenticator, () => _viewModel.LoadEntriesAsync());
+    }
+
     protected override void OnDisappearing()
     {
+        TrashDialog.Cancel();
         ++_appearance;
         base.OnDisappearing();
         _viewModel.Deactivate();
     }
+
+    protected override bool OnBackButtonPressed() => TrashDialog.GoBack() || base.OnBackButtonPressed();
 }

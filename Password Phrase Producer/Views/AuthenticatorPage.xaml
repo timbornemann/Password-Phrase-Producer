@@ -2,6 +2,7 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+             xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
              xmlns:viewmodels="clr-namespace:Password_Phrase_Producer.ViewModels"
              x:Class="Password_Phrase_Producer.Views.AuthenticatorPage"
              x:Name="AuthenticatorRoot"
@@ -95,7 +96,11 @@
                              Clicked="OnBackRequested" />
             </Grid>
 
-            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <ImageButton Grid.Column="2" Source="trash.png" Clicked="OnTrashClicked"
+                             SemanticProperties.Description="Papierkorb öffnen" ToolTipProperties.Text="Papierkorb öffnen"
+                             WidthRequest="44" HeightRequest="44" Padding="13" CornerRadius="4"
+                             BackgroundColor="{StaticResource BackgroundInput}" />
                 <controls:FramedEntry
                     x:Name="SearchEntry"
                     Text="{Binding SearchQuery, Mode=TwoWay}"
@@ -325,5 +330,6 @@
                 </Button.Triggers>
             </Button>
         </VerticalStackLayout>
+        <dialogs:VaultTrashDialog x:Name="TrashDialog" Grid.RowSpan="2" />
     </Grid>
 </ContentPage>

@@ -98,7 +98,6 @@ public partial class VaultEntryDetailPage : ContentPage
         CurrentPasswordCaption.Text = _changePassword is null ? "Passwort" : "Aktuelles Passwort";
         PasswordAgeNotice.IsVisible = _changePassword is not null && _entry.IsPasswordChangeDue;
         PendingPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PendingPassword);
-        PreviousPasswordSection.IsVisible = _changePassword is not null && !string.IsNullOrEmpty(_entry.PreviousPassword);
         RefreshBackupCodes();
     }
 
@@ -377,9 +376,6 @@ public partial class VaultEntryDetailPage : ContentPage
 
     private async void OnDiscardPasswordClicked(object? sender, EventArgs e)
         => await ChangePasswordAsync(PasswordChangeAction.Discard, "Neues Passwort verwerfen", "Das vorgemerkte Passwort wird entfernt. Das aktuelle Passwort bleibt erhalten.", "Verwerfen");
-
-    private async void OnDeletePreviousPasswordClicked(object? sender, EventArgs e)
-        => await ChangePasswordAsync(PasswordChangeAction.ClearPrevious, "Vorheriges Passwort löschen", "Das vorherige Passwort wird aus diesem Eintrag entfernt.", "Löschen");
 
     private async Task ChangePasswordAsync(PasswordChangeAction action, string title, string message, string accept)
     {

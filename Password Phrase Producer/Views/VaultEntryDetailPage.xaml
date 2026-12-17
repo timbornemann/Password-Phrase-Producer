@@ -152,13 +152,6 @@
                             </Grid>
                         </VerticalStackLayout>
 
-                        <VerticalStackLayout x:Name="PreviousPasswordSection" Spacing="8" IsVisible="False">
-                            <Label Text="Vorheriges Passwort" Style="{StaticResource FieldLabelStyle}" />
-                            <controls:PasswordValueView Value="{Binding PreviousPassword}" />
-                            <Button Text="Vorheriges Passwort löschen" Style="{StaticResource SecondaryButtonStyle}"
-                                    Clicked="OnDeletePreviousPasswordClicked" />
-                        </VerticalStackLayout>
-
                         <!-- URL -->
                         <VerticalStackLayout Spacing="4"
                             IsVisible="{Binding Url, Converter={StaticResource StringNotNullOrWhiteSpaceConverter}}">

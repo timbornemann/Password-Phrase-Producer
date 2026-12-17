@@ -17,6 +17,7 @@ using Password_Phrase_Producer.ViewModels;
 using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Views.Dialogs;
 using Password_Phrase_Producer.Views.Controls;
+using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Views.Security;
 
@@ -96,8 +97,15 @@ public partial class VaultPage : ContentPage
         await HandlePendingVaultRequestAsync();
     }
 
+    private async void OnTrashClicked(object? sender, EventArgs e)
+    {
+        if (!_viewModel.HasActiveSession) return;
+        await TrashDialog.OpenAsync(VaultKind.Password, () => _viewModel.ReloadAsync());
+    }
+
     protected override void OnDisappearing()
     {
+        TrashDialog.Cancel();
         TotpDialog.Cancel();
         base.OnDisappearing();
 
@@ -878,6 +886,7 @@ public partial class VaultPage : ContentPage
 
     protected override bool OnBackButtonPressed()
     {
+        if (TrashDialog.GoBack()) return true;
         if (TotpDialog.Cancel()) return true;
         Dispatcher.Dispatch(async () =>
         {

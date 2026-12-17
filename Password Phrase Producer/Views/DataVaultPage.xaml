@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:converters="clr-namespace:Password_Phrase_Producer.Converters"
     xmlns:controls="clr-namespace:Password_Phrase_Producer.Views.Controls"
+    xmlns:dialogs="clr-namespace:Password_Phrase_Producer.Views.Dialogs"
     xmlns:models="clr-namespace:Password_Phrase_Producer.Models"
     xmlns:viewmodels="clr-namespace:Password_Phrase_Producer.ViewModels"
     Padding="0"
@@ -93,7 +94,11 @@
                 </Grid>
 
                 <!-- Search and Filter Bar -->
-                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                    <ImageButton Grid.Column="2" Source="trash.png" Clicked="OnTrashClicked"
+                                 SemanticProperties.Description="Papierkorb öffnen" ToolTipProperties.Text="Papierkorb öffnen"
+                                 WidthRequest="44" HeightRequest="44" Padding="13" CornerRadius="4"
+                                 BackgroundColor="{StaticResource BackgroundInput}" />
                     <controls:FramedEntry
                         Text="{Binding SearchQuery, Mode=TwoWay}"
                         Placeholder="Suche"
@@ -675,5 +680,6 @@
                 </Grid>
             </ScrollView>
         </Grid>
+        <dialogs:VaultTrashDialog x:Name="TrashDialog" />
     </Grid>
 </ContentPage>
