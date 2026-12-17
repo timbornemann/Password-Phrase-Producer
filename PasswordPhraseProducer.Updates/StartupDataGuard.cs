@@ -4,7 +4,8 @@ namespace PasswordPhraseProducer.Updates;
 
 public static class StartupDataGuard
 {
-    public static readonly string[] DataFiles = ["vault.json.enc", "data-vault.json.enc", "totp_data.json.enc", "totp.key"];
+    public static readonly string[] DataFiles = ["vault.json.enc", "data-vault.json.enc", "totp_data.json.enc", "totp.key",
+        "device.identity.enc", "sync.local.enc", "sync.history.enc"];
 
     public static void RequireNewStore(string path)
     {
@@ -15,7 +16,7 @@ public static class StartupDataGuard
     public static async Task VerifyAsync(string dataDirectory, Func<string, Task<string?>> readSecureValue)
     {
         var metadata = await readSecureValue("AppLockMetadata_V1");
-        var hasFiles = DataFiles.Any(name => File.Exists(Path.Combine(dataDirectory, name)));
+        var hasFiles = DataFiles.Append("sync.commit.enc").Any(name => File.Exists(Path.Combine(dataDirectory, name)));
         if (string.IsNullOrEmpty(metadata))
         {
             if (hasFiles) throw new InvalidDataException("Vorhandene Daten können ohne die App-Schlüssel nicht geöffnet werden.");

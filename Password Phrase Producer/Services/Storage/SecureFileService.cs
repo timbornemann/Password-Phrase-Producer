@@ -1,4 +1,5 @@
 using PasswordPhraseProducer.Updates;
+using Password_Phrase_Producer.Services.DeviceSync;
 using System.Security.Cryptography;
 
 namespace Password_Phrase_Producer.Services.Storage;
@@ -35,7 +36,7 @@ public class SecureFileService : ISecureFileService
                 {
                     var encrypted = Encrypt(bytes, masterKey);
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    await AtomicFile.WriteAsync(path, encrypted, cancellationToken).ConfigureAwait(false);
+                    await SyncTransaction.WriteAsync(path, encrypted, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -59,11 +60,11 @@ public class SecureFileService : ISecureFileService
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
-            if (!File.Exists(path)) return Array.Empty<byte>();
+            if (!SyncTransaction.Exists(path)) return Array.Empty<byte>();
 
             if (_appLockService.IsUnlocked)
             {
-                var fileContent = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                var fileContent = await SyncTransaction.ReadAsync(path, cancellationToken).ConfigureAwait(false);
 
                 try
                 {
@@ -91,7 +92,7 @@ public class SecureFileService : ISecureFileService
     internal static async Task<byte[]> ReadWithTemporaryKeyAsync(string path, byte[] key, CancellationToken token)
     {
         using var operation = AppDataOperations.Shared.BeginOperation();
-        var content = await File.ReadAllBytesAsync(path, token).ConfigureAwait(false);
+        var content = await SyncTransaction.ReadAsync(path, token).ConfigureAwait(false);
         return Decrypt(content, key);
     }
 
@@ -100,7 +101,7 @@ public class SecureFileService : ISecureFileService
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
-            return Task.FromResult(File.Exists(path));
+            return Task.FromResult(SyncTransaction.Exists(path));
         }
         catch
         {
@@ -114,10 +115,7 @@ public class SecureFileService : ISecureFileService
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            SyncTransaction.Delete(path);
         }
         catch
         {
@@ -126,7 +124,7 @@ public class SecureFileService : ISecureFileService
         }
     }
 
-    private static byte[] Encrypt(byte[] plaintext, byte[] key)
+    internal static byte[] Encrypt(byte[] plaintext, byte[] key)
     {
         var nonce = RandomNumberGenerator.GetBytes(NonceSize);
         var ciphertext = new byte[plaintext.Length];
@@ -143,7 +141,7 @@ public class SecureFileService : ISecureFileService
         return result;
     }
 
-    private static byte[] Decrypt(byte[] data, byte[] key)
+    internal static byte[] Decrypt(byte[] data, byte[] key)
     {
         if (data.Length < HeaderSize) throw new ArgumentException("Invalid encrypted data size");
 
