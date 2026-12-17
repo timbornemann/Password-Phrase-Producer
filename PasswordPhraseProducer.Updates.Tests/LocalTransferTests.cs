@@ -12,6 +12,7 @@ using Password_Phrase_Producer.PasswordGenerationTechniques.DicewareTechnique;
 using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.LocalTransfer;
 using Password_Phrase_Producer.Services.Qr;
+using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
 using Xunit;
 using ZXing;
@@ -369,6 +370,51 @@ public sealed class LocalTransferTests
     }
 
     [Fact]
+    public async Task RepeatedSyncRetainsLinksUsageAndHistoryAcrossAllVaults()
+    {
+        var pc = new SessionFixture("PC", Guid.NewGuid());
+        var phone = new SessionFixture("Telefon", Guid.NewGuid());
+        var now = DateTimeOffset.UtcNow;
+        var authenticatorId = Guid.NewGuid();
+        var passwordId = Guid.NewGuid();
+        var password = new PasswordVaultEntryDto
+        {
+            Id = passwordId, Label = "Mail", Username = "demo", Password = "example", ModifiedAt = now,
+            PreviousPassword = "previous-example", AuthenticatorEntryId = authenticatorId,
+            BackupCodes = ["test-code"], BackupCodeUses = [new BackupCodeUse(now, now)]
+        };
+        pc.State.Vaults =
+        [
+            VaultState.FromPasswords(VaultKind.Password, [password]),
+            VaultState.FromTotp([new TotpEntryDto
+            {
+                Id = authenticatorId, ModifiedAt = now, Issuer = "Mail", AccountName = "demo", Secret = [1]
+            }])
+        ];
+        phone.State.Vaults =
+        [
+            VaultState.FromPasswords(VaultKind.Data, [new PasswordVaultEntryDto
+            {
+                Id = Guid.NewGuid(), Label = "Notiz", FreeText = "Beispiel", ModifiedAt = now
+            }])
+        ];
+        await SyncAsync(pc, phone);
+        Assert.Equal(pc.State.Fingerprint(), phone.State.Fingerprint());
+        var original = Assert.Single(pc.State.Vaults.Single(v => v.Kind == VaultKind.Password).Trash).Value;
+        await SyncAsync(phone, pc);
+        Assert.Equal(pc.State.Fingerprint(), phone.State.Fingerprint());
+        Assert.Equal(2, phone.State.History.Reports.Count);
+        Assert.Equal(3, phone.State.Vaults.Count);
+        var passwords = phone.State.Vaults.Single(v => v.Kind == VaultKind.Password);
+        Assert.Equal(original.Fingerprint(), Assert.Single(passwords.Trash).Value.Fingerprint());
+        var entry = passwords.Items[passwordId].Password!;
+        Assert.Equal(authenticatorId, entry.AuthenticatorEntryId);
+        Assert.Equal(now, Assert.Single(entry.BackupCodeUses)!.UsedAt);
+        Assert.Equal("Beispiel", Assert.Single(pc.State.Vaults.Single(v => v.Kind == VaultKind.Data).Passwords()).FreeText);
+        Assert.Contains(authenticatorId, phone.State.Vaults.Single(v => v.Kind == VaultKind.Authenticator).Items.Keys);
+    }
+
+    [Fact]
     public async Task NewHostCanReviewSelectionSavedOnOnlyOneDeviceBeforeDisconnect()
     {
         var id = Guid.NewGuid();
@@ -565,7 +611,8 @@ public sealed class LocalTransferTests
             return !DenyPairing;
         }
         public Task<LocalBackupContents> ConfiguredAsync(CancellationToken token) =>
-            Task.FromResult(new LocalBackupContents(State.Vaults.Count > 0, false, false));
+            Task.FromResult(new LocalBackupContents(State.Vaults.Any(v => v.Kind == VaultKind.Password),
+                State.Vaults.Any(v => v.Kind == VaultKind.Data), State.Vaults.Any(v => v.Kind == VaultKind.Authenticator)));
         public async Task PrepareAsync(LocalBackupContents required, CancellationToken token)
         {
             await PromptAsync("unlock", token);
