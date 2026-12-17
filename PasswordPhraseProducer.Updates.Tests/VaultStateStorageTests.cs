@@ -6,6 +6,7 @@ using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
 using Password_Phrase_Producer.Services.Vault;
+using PasswordPhraseProducer.Updates;
 using Xunit;
 
 namespace PasswordPhraseProducer.Updates.Tests;
@@ -95,6 +96,101 @@ public sealed class VaultStateStorageTests : IAsyncLifetime
         Assert.True(await _keys.UnlockWithPasswordAsync("authenticator master"));
         Assert.Equal("stored password", Assert.Single(await _passwords.GetEntriesAsync()).Password);
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(await _authenticator.GetEntriesAsync()).Secret);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task FirstSyncRecoversKeysAndHistoriesEvenBeforeSetupCallbacks(int stopAfter)
+    {
+        var password = VaultState.FromPasswords(VaultKind.Password, [new() { Password = "stored password" }]);
+        var data = VaultState.FromPasswords(VaultKind.Data, [new() { FreeText = "original" }]);
+        var edit = Assert.Single(data.Passwords());
+        edit.FreeText = "current";
+        edit.ModifiedAt = DateTimeOffset.UtcNow;
+        data.UpdatePasswords([edit]);
+        var account = VaultState.FromTotp([new() { Secret = [1, 2, 3] }]);
+        var stores = new (ISyncVault Store, VaultState State)[]
+        {
+            (_passwords, password), (_data, data), (_authenticator, account)
+        };
+        await Assert.ThrowsAsync<IOException>(() => SyncTransaction.RunAsync(_directory.FullName, _app, async () =>
+        {
+            await _passwords.SetMasterPasswordAsync("password master", false);
+            await _data.SetMasterPasswordAsync("data master", false);
+            await _keys.SetupPasswordAsync("authenticator master");
+            foreach (var (store, state) in stores)
+                await store.SaveStateAsync(state, (await store.GetStateAsync(default)).Fingerprint(), default);
+        }, default, index => { if (index == stopAfter) throw new IOException("interrupted"); }));
+
+        _passwords.Lock();
+        _data.Lock();
+        _keys.Lock();
+        _app.Lock();
+        Assert.Null(await SecureStorage.Default.GetAsync(PasswordVaultService.PasswordSaltStorageKey));
+        await StartupDataGuard.VerifyAsync(_directory.FullName, key => SecureStorage.Default.GetAsync(key));
+        Assert.True(await _app.UnlockAsync("app password"));
+        await SyncTransaction.RecoverAsync(_directory.FullName, _app);
+        Assert.True(await _passwords.HasMasterPasswordAsync());
+        Assert.True(await _data.HasMasterPasswordAsync());
+        Assert.True(await _keys.HasPasswordAsync());
+        Assert.True(await _passwords.UnlockAsync("password master"));
+        Assert.True(await _data.UnlockAsync("data master"));
+        Assert.True(await _keys.UnlockWithPasswordAsync("authenticator master"));
+        foreach (var (store, state) in stores)
+            Assert.Equal(state.Fingerprint(), (await store.GetStateAsync(default)).Fingerprint());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EditorWaitsForTransactionAndRechecksRevisionAfterCommitOrAbort(bool commit)
+    {
+        await _data.SetMasterPasswordAsync("data password", false);
+        var editor = new PasswordVaultEntry { FreeText = "original" };
+        await _data.AddOrUpdateEntryAsync(editor);
+        var staged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var transaction = SyncTransaction.RunAsync(_directory.FullName, _app, async () =>
+        {
+            var state = await _data.GetStateAsync(token);
+            var previous = state.Fingerprint();
+            var changed = Assert.Single(state.Passwords());
+            changed.FreeText = "synchronized";
+            changed.ModifiedAt = VaultMergeService.NextRevision(changed.ModifiedAt);
+            state.UpdatePasswords([changed]);
+            await _data.SaveStateAsync(state, previous, token);
+            Assert.Equal(state.Fingerprint(), (await _data.GetStateAsync(token)).Fingerprint());
+            staged.SetResult();
+            await proceed.Task.WaitAsync(token);
+            if (!commit) throw new IOException("cancelled after staging");
+        }, token);
+
+        // The editor runs outside the transaction's execution context.
+        Assert.False(SyncTransaction.IsStaging);
+        await Task.WhenAny(transaction, staged.Task).WaitAsync(token);
+        if (transaction.IsCompleted) await transaction;
+        editor.FreeText = "editor";
+        var save = _data.AddOrUpdateEntryAsync(editor, token);
+        try { Assert.False(save.IsCompleted); }
+        finally { proceed.SetResult(); }
+        if (commit)
+        {
+            await transaction.WaitAsync(token);
+            await Assert.ThrowsAsync<VaultEntryConflictException>(() => save.WaitAsync(token));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(() => transaction.WaitAsync(token));
+            await save.WaitAsync(token);
+        }
+        var saved = await _data.GetStateAsync(token);
+        Assert.Equal(commit ? "synchronized" : "editor", Assert.Single(saved.Passwords()).FreeText);
+        Assert.Equal("original", Assert.Single(saved.Trash.Values).Item.Password!.FreeText);
     }
 
     [Fact]

@@ -42,7 +42,11 @@ internal sealed class VaultStateStore(
         {
             var started = generation();
             CheckSession();
-            await gate.WaitAsync(token).ConfigureAwait(false);
+            // A local editor must not read the previous file while this replacement is staged.
+            // The same transaction may read and write a vault several times before commit.
+            var staged = SyncTransaction.IsStaging;
+            if (staged) await SyncTransaction.HoldAsync(gate, token).ConfigureAwait(false);
+            else await gate.WaitAsync(token).ConfigureAwait(false);
             VaultState state;
             try
             {
@@ -57,7 +61,10 @@ internal sealed class VaultStateStore(
                     await save(state, token).ConfigureAwait(false);
                 }
             }
-            finally { gate.Release(); }
+            finally
+            {
+                if (!staged) gate.Release();
+            }
 
             if (replace != null) SyncTransaction.AfterCommit(notify);
             return state;
