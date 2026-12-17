@@ -119,7 +119,7 @@ internal static class VaultStateCodec
 
     // System.Text.Json on .NET 9 silently accepts duplicate names and keeps the last value.
     // Reject ambiguous records before a migration can persist the truncated data.
-    private static void RejectDuplicateProperties(JsonElement element)
+    internal static void RejectDuplicateProperties(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Array)
         {

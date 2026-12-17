@@ -66,7 +66,9 @@ internal static class DeviceBackup
         {
             using var aes = new AesGcm(key, 16);
             aes.Decrypt(bytes.AsSpan(0, 12), bytes.AsSpan(28), bytes.AsSpan(12, 16), clear, context);
-            return JsonSerializer.Deserialize<T>(clear, Options) ?? throw Invalid();
+            using var document = JsonDocument.Parse(clear);
+            VaultStateCodec.RejectDuplicateProperties(document.RootElement);
+            return document.RootElement.Deserialize<T>(Options) ?? throw Invalid();
         }
         finally { CryptographicOperations.ZeroMemory(clear); }
     }
@@ -80,9 +82,9 @@ internal static class DeviceBackup
             var json = await BackupInput.ReadJsonAsync(stream, token).ConfigureAwait(false);
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
+            VaultStateCodec.RejectDuplicateProperties(root);
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("version", out var version) ||
-                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) ||
-                root.EnumerateObject().Select(x => x.Name).Distinct().Count() != root.EnumerateObject().Count()) throw Invalid();
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number)) throw Invalid();
             DeviceSnapshot snapshot;
             if (number == 4)
             {
