@@ -11,7 +11,8 @@ A cross-platform .NET MAUI application that helps you **create strong passwords 
 - **Data Vault** for additional secure entries (separate encrypted store).
 - **Authenticator (TOTP)** with manual entry or QR scanning.
 - **Android Autofill** for sign-ins and linked authenticator codes on Android 16 and later.
-- **Encrypted sync file** for merging vault/authenticator data across devices.
+- **Two-way local sync** with a per-device change preview and shared sync history.
+- **Seven-day trash** in each vault and encrypted full backups including version history.
 - **Cross-platform UI** built with .NET MAUI for Android, iOS, macOS (Catalyst), and Windows.
 
 ---
@@ -52,7 +53,7 @@ The app offers two separate encrypted vaults:
 - **Password Vault** – store credentials with category filtering, search, and biometric unlock.
 - **Data Vault** – store other secure items in a separate encrypted store.
 
-Password Vault entries can use any generation method directly from the editor. Generated results can also be applied to a new or existing entry using **Im Tresor verwenden**. When saving an existing entry with a new password, choose **Ja, übernehmen** if the password has already been changed at the service. This saves the editor changes and makes the new password current in one operation. Choose **Nur vormerken** to keep the current password until **Wechsel bestätigen** is selected in the detail view. The last previous password is available only in the detail view and can be removed there.
+Password Vault entries can use any generation method directly from the editor. Generated results can also be applied to a new or existing entry using **Im Tresor verwenden**. When saving an existing entry with a new password, choose **Ja, übernehmen** if the password has already been changed at the service. This saves the editor changes and makes the new password current in one operation. Choose **Nur vormerken** to keep the current password until **Wechsel bestätigen** is selected in the detail view. Confirming a change archives the previous active entry for seven days. Discarding or replacing a staged password permanently retires that draft.
 
 Each Password Vault entry can optionally hold recovery codes issued by the account provider. Expand **Backup-Codes** while adding or editing an entry. Type a code or use **Liste einfügen** with one code per line. The editor keeps codes hidden and lets you remove them by number. If your provider issues a fresh set, choose **Liste ersetzen**, enter the new codes and confirm the replacement when saving. The new list starts with all codes available.
 
@@ -68,16 +69,14 @@ Use **Freigeben und kopieren** below the password to approve and copy the curren
 
 Each linked password requires separate approval. Use the lock beside a code to revoke it individually. Leaving or locking the Password Vault or putting the app to sleep ends all approvals. Anyone with access to the open vault can see approved codes. Reading the encrypted Authenticator snapshot briefly decrypts the full set inside the service. Only approved keys remain in session memory, and the Authenticator stays locked for normal access.
 
-Links travel with the password through sync, backups and local transfer. Each device requires its own approval. If the Authenticator account arrives later, its link remains pending. A confirmed deletion removes the link automatically when the password vault can safely save the change. Accounts with matching names are never substituted.
-
-Update every device before sharing files that contain new fields. The app reads older snapshots and sync files. Password snapshots and sync files use version 6 for additional Autofill targets and their removal history, version 5 for backup code usage, undo and list replacement, version 4 for Authenticator links, version 3 for backup codes alone and version 2 for entries without these features. Older clients reject newer formats to prevent silent data loss. Full backups and local transfer retain the encrypted v3 backup envelope.
+Links travel with the password through device sync and encrypted backups. Each device requires its own approval. If the Authenticator account arrives later, its link remains pending. A confirmed deletion removes the link automatically when the password vault can safely save the change. Accounts with matching names are never substituted automatically.
 
 A small amber exclamation mark in the Password Vault overview highlights active passwords unchanged for at least 180 days. It opens the entry details and has no popup or notification. Password change dates are encrypted with the entry and preserved by sync and backups. Editing metadata or staging a password does not reset the reminder; confirming a different active password does. For older entries without a password change date, the last recorded entry edit is used as a conservative lower bound and preserved on subsequent edits.
 
 Security highlights:
 
 - **PBKDF2** with a high iteration count for master keys.
-- **AES-GCM encryption** for vault files, TOTP secrets, and sync content.
+- **AES-GCM encryption** for vault files, TOTP secrets and encrypted full backups.
 - Optional **biometric unlock** on Android and Windows (per vault or at the app-lock layer).
   iOS and Mac Catalyst require the password until biometric key protection is implemented there.
 
@@ -93,7 +92,7 @@ Security highlights:
 
 Each HTTPS hostname is matched exactly across all ports. Add subdomains individually. Browsers must supply an unambiguous HTTPS origin for the form and input. Unrecognized or conflicting targets stay empty. A page may start a new Android Autofill session, in which case a code needs fresh authorization.
 
-Automatic app verification requires your consent before fetching the matching site's Digital Asset Links file. The website can see the request time and IP address. Positive results are cached in memory for up to 24 hours, subject to the site's cache limits. Manual app bindings work offline and require a matching package and signing certificates. Encrypted sync, backups and local transfer carry the bindings. Biometric access, verification results and active approvals stay on the device.
+Automatic app verification requires your consent before fetching the matching site's Digital Asset Links file. The website can see the request time and IP address. Positive results are cached in memory for up to 24 hours, subject to the site's cache limits. Manual app bindings work offline and require a matching package and signing certificates. Device sync and encrypted backups carry the bindings. Biometric access, verification results and active approvals stay on the device.
 
 See [Android Autofill verification](docs/android-autofill-verification.md) for the emulator results and remaining device checks.
 
@@ -111,23 +110,24 @@ The authenticator module supports:
 
 ---
 
-## Local device transfer
+## Two-way device sync
 
-On Windows and Android, open **Einstellungen → Daten → Lokaler Transfer** on both devices in the same private network. Choose **Senden** on the source device and **Empfangen** on the other. Scan the QR code or enter the address, port and six session words, then approve the connection on the sender.
+**Before upgrading from file sync**, use the old app to bring any changes that exist only in the sync file into your local vaults. Check the entries and export an encrypted full backup. Then update both devices. The new app leaves the old sync file untouched and no longer reads it. One-way transfers and old QR invitations have been retired.
 
-Each device asks you to unlock the required local vaults individually. Use the vault password or, if enabled for that vault, Windows Hello or Android biometrics. A typo keeps you on the same step and preserves the downloaded backup. The usual attempt limits still apply. The receiver only creates missing vaults after you confirm the import. Local transfer does not start a sync with the configured file.
+1. On Windows or Android, connect both devices to the same private network. Open **Einstellungen → Daten → Geräte synchronisieren**. Choose **Verbindung erstellen** on one device and **Verbindung beitreten** on the other.
+2. Scan the QR code or enter the address, port and six session words. Compare the verification code, approve the connection on both devices, and unlock each requested vault locally.
+3. Review changes on the device showing the QR code. Either device can contribute changes. Resolve conflicting versions, decide whether to keep similar accounts separate, update the preview and confirm the result for both devices.
+4. Wait for confirmation on both devices. If interrupted, reconnect the same pair and review the current state. **Geräte & Verlauf** shows pending sessions, local changes since a direct sync and shared reports.
 
----
+## Trash and encrypted full backups
 
-## 🔄 Encrypted sync file
+Use the trash icon beside the search bar in each unlocked vault to review deleted entries and earlier versions. A restore applies the complete earlier version, subject to checks for backup-code usage, Autofill targets and Authenticator links. An older installation's previous password is migrated once as a password-only version for seven days when the vault is first migrated.
 
-Synchronization is built around a single encrypted file that contains:
+Under **Einstellungen → Daten → Gesamtbackup**, choose **Alles exportieren** or **Alles importieren**. A v4 backup includes all configured vaults, unexpired trash, sync metadata and shared reports. The import preview compares the backup with the local vaults. Supported v3 and legacy v2 full backups can also be imported, with a separate warning for v2. Keep the backup password separately.
 
-- Password Vault entries
-- Data Vault entries
-- Authenticator entries
+Permanent deletions propagate during subsequent syncs. Previously exported copies remain unchanged. Review those files separately if you need to remove old credentials from storage.
 
-The file is encrypted with an AES-GCM key derived from a sync password, allowing you to place it in a cloud-synced folder and merge changes across devices safely.
+See the [German guide to upgrading, syncing and restoring data](docs/device-sync.md) for conflict examples and recovery steps.
 
 ---
 
@@ -169,11 +169,11 @@ Windows Setup includes the required runtimes and installs for the current user.
 
 In **Einstellungen → App-Updates**, the app checks for stable releases and downloads updates on unmetered
 connections. Installation starts only after clicking the update button; Android also asks for system confirmation.
-Vaults, passwords, authenticator entries, settings and sync connections stay in place.
+For the migration from encrypted sync files, follow the [pre-upgrade steps](#two-way-device-sync) before installing.
 
 The first switch from the old Android signing key can require one uninstall and restore from an export.
 Windows portable/Schnellinstaller users install Setup once and keep their existing data.
-Historical MSIX users need a one-time export/import. Subsequent updates do not require exports or reinstallation.
+Historical MSIX users need a one-time export/import. Routine updates preserve the installed app's local stores.
 
 - [Windows installation and repair](Installer/Windows/README.md)
 - [Signing, release pipeline, key recovery and acceptance tests](Installer/UPDATES.md)
