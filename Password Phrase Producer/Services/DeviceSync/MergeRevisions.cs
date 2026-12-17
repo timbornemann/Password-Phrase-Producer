@@ -19,7 +19,9 @@ internal sealed partial class MergeSession
 
     private SyncItem Combine(Guid id, SyncItem a, SyncItem b, bool duplicate, MergeChoice? duplicateChoice = null)
     {
-        bool equivalent = Equivalent(a, b);
+        // Equal revisions with different payloads have already failed the exact fingerprint
+        // comparison. Never silently choose between them, even on a metadata-only discrepancy.
+        bool equivalent = a.Revision != b.Revision && Equivalent(a, b);
         bool common = a.Revision != b.Revision && a.Ancestors.Overlaps(b.Ancestors);
         if (equivalent || duplicate || !common || a.IsDeleted || b.IsDeleted)
         {
@@ -140,7 +142,7 @@ internal sealed partial class MergeSession
                 p.Url = q.Url;
                 p.AuthenticatorEntryId = q.AuthenticatorEntryId;
                 break;
-            case Label: p.Label = q.Label; break;
+            case MergeFields.Label: p.Label = q.Label; break;
             case Category: p.Category = q.Category; break;
             case Notes: p.Notes = q.Notes; break;
             case Text: p.FreeText = q.FreeText; break;

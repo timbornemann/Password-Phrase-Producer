@@ -78,7 +78,7 @@ internal sealed partial class MergeSession
             {
                 Login => "Anmeldedaten, Adresse oder 2FA-Verknüpfung",
                 Category => "Kategorie",
-                Label => "Bezeichnung",
+                MergeFields.Label => "Bezeichnung",
                 Notes => "Notizen",
                 Text => "Inhalt",
                 Draft => "Vorgemerktes Passwort",
@@ -88,8 +88,11 @@ internal sealed partial class MergeSession
                 Otp => "Authenticator-Konto oder OTP-Einstellungen",
                 _ => "Eintragsdaten"
             }).Order(StringComparer.Ordinal).ToArray();
+        // Legacy imports use the Unix epoch to represent a missing edit time. Never offer
+        // an automatic date-based preselection for an unknown timestamp.
+        static DateTimeOffset KnownTime(DateTimeOffset value) => value == DateTimeOffset.UnixEpoch ? default : value;
         Conflicts.Add(new(key, _result.Kind, issue, Describe(a), Describe(b),
-            a.ModifiedAt, b.ModifiedAt, differences, decision));
+            KnownTime(a.ModifiedAt), KnownTime(b.ModifiedAt), differences, decision));
         return decision;
     }
 

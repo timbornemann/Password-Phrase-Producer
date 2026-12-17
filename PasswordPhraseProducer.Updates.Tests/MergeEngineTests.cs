@@ -265,4 +265,82 @@ public sealed class MergeEngineTests
         var result = Final(Compare(a, b, new() { [conflict.Key] = MergeChoice.Peer }));
         Assert.Null(Assert.Single(result.Passwords()).AdditionalWebsites);
     }
+
+    [Fact]
+    public void ReplayingAnOldAliasNeverRearchivesTheContentsOfAPermanentlyDeletedEntry()
+    {
+        var entry = Entry();
+        var a = Passwords(entry);
+        entry.Id = Guid.NewGuid();
+        var b = Passwords(entry);
+        var merged = Final(Compare(a, b));
+        var old = merged.Aliases.ContainsKey(entry.Id) ? b : a;
+        merged.UpdatePasswords([]);
+        merged.Purge(Assert.Single(merged.Trash.Keys));
+        var replay = Final(Compare(merged, old));
+        Assert.Empty(replay.Trash);
+        Assert.True(Assert.Single(replay.Items.Values).IsDeleted);
+        Assert.Equal(merged.Fingerprint(), replay.Fingerprint());
+    }
+
+    [Fact]
+    public void EqualRevisionWithContradictoryBackupHistoryRequiresReview()
+    {
+        var a = Passwords(Entry());
+        var b = a.Clone();
+        Assert.Single(b.Items.Values).Password!.BackupCodesReplacedAt = Now;
+        Assert.False(Compare(a, b).Complete);
+    }
+
+    [Fact]
+    public void AliasesAreFlattenedAndCrossDeviceCyclesRejected()
+    {
+        var a = Otp(Guid.NewGuid());
+        var b = Otp(Guid.NewGuid());
+        var x = Assert.Single(a.Items.Keys);
+        var y = Assert.Single(b.Items.Keys);
+        var z = Guid.NewGuid();
+        a.Aliases.Add(y, x);
+        b.Aliases.Add(z, y);
+        var result = Final(Compare(a, b));
+        Assert.Equal(x, result.Aliases[z]);
+        b.Aliases.Add(x, y);
+        Assert.Throws<InvalidDataException>(() => Compare(a, b));
+    }
+
+    [Fact]
+    public void IndependentOfflinePairsCanCoalesceTheSameOriginalIntoDifferentAccounts()
+    {
+        var ids = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).Order().ToArray();
+        var original = Otp(ids[2]);
+        var left = Final(Compare(original, Otp(ids[0])));
+        var right = Final(Compare(original, Otp(ids[1])));
+        var merged = Final(Compare(left, right));
+        Assert.Equal(ids[0], Assert.Single(merged.Items.Keys));
+        Assert.All(ids, id => Assert.Equal(ids[0], merged.Resolve(id)));
+        Assert.Equal(merged.Fingerprint(), Final(Compare(right, merged)).Fingerprint());
+    }
+
+    [Fact]
+    public void ANewAssignmentAndAnIndependentRevocationPreserveOnlyTheNewTarget()
+    {
+        var item = Entry();
+        item.AdditionalWebsites = ["https://retired.example"];
+        var a = Passwords(item);
+        var b = a.Clone();
+        void ChangeSites(VaultState state, string[] sites)
+        {
+            var old = Assert.Single(state.Passwords()).ToModel();
+            var changed = old.Clone();
+            changed.AdditionalWebsites = sites;
+            changed.ModifiedAt = Now;
+            AutofillAssignments.SaveEdit(changed, old);
+            state.UpdatePasswords([PasswordVaultEntryDto.FromModel(changed)]);
+        }
+        ChangeSites(a, []);
+        ChangeSites(b, ["https://retired.example", "https://new.example"]);
+        var merged = Final(Compare(a, b)).Passwords().Single();
+        Assert.Equal("https://new.example", Assert.Single(merged.AdditionalWebsites!));
+        Assert.Equal(2, merged.AutofillChanges!.Count);
+    }
 }

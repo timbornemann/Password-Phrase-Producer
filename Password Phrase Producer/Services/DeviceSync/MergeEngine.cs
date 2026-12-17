@@ -49,6 +49,7 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
         var right = peer.Items.Values.ToLookup(x => _result.Resolve(x.Id));
         var hostOnly = new List<Guid>();
         var peerOnly = new List<Guid>();
+        var superseded = new HashSet<Guid>();
 
         foreach (var id in left.Select(g => g.Key).Union(right.Select(g => g.Key)).Order())
         {
@@ -57,8 +58,11 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
             var a = left[id].OrderBy(x => x.Id != id).ThenBy(x => x.Id).ToArray();
             var b = right[id].OrderBy(x => x.Id != id).ThenBy(x => x.Id).ToArray();
             var inputs = a.Concat(b).ToArray();
-            foreach (var old in inputs.Where(x => _result.Purged.Contains(x.Revision)))
-                if (!inputs.Any(x => x.Ancestors.Contains(old.Revision))) throw Invalid();
+            foreach (var old in inputs)
+            {
+                if (inputs.Any(x => x.Ancestors.Contains(old.Revision))) superseded.Add(old.Revision);
+                else if (_result.Purged.Contains(old.Revision)) throw Invalid();
+            }
 
             var item = a.Length == 0 ? b[0] : b.Length == 0 ? a[0] : Reconcile(id, a[0], b[0]);
             foreach (var extra in a.Skip(1)) item = Reconcile(id, extra, item);
@@ -87,8 +91,10 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
             if (source.DraftId is { } draft && final.DraftId != draft)
                 _result.DiscardedDrafts.Add(draft);
 
-            // Never extend a previous retention period, even when another device's clock is behind.
-            if (!source.IsDeleted && !MergeFields.Equivalent(source, final, ignoreDraft: true) && !AlreadyArchived(source))
+            // Ancestors were already processed by the device that superseded them. In particular,
+            // pre-coalescence copies must not recreate a purged or expired canonical version.
+            if (!source.IsDeleted && !superseded.Contains(source.Revision) &&
+                !MergeFields.Equivalent(source, final, ignoreDraft: true) && !AlreadyArchived(source))
                 _result.Archive(source, ArchiveReason.Merged, now, hostDevice);
         }
         _result.Validate();
@@ -115,13 +121,7 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
         _result.DiscardedDrafts.UnionWith(host.DiscardedDrafts);
         _result.DiscardedDrafts.UnionWith(peer.DiscardedDrafts);
 
-        // A chain may have been shortened on just one side.
-        var alternatives = new List<KeyValuePair<Guid, Guid>>();
-        foreach (var edge in host.Aliases.Concat(peer.Aliases))
-            if (!_result.Aliases.TryAdd(edge.Key, edge.Value)) alternatives.Add(edge);
-        FlattenAliases();
-        foreach (var (source, target) in alternatives)
-            if (_result.Resolve(source) != _result.Resolve(target)) throw Invalid();
+        MergeAliases();
 
         foreach (var entry in host.Trash.Values.Concat(peer.Trash.Values))
         {
@@ -135,6 +135,31 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
             _result.Trash[entry.Id] = SnapshotJson.Copy(entry);
         }
         _result.Prune(now);
+    }
+
+    private void MergeAliases()
+    {
+        // Two offline pairs may both have merged A, once into B and once into C.
+        // Treat B and C as versions of the same identity and reconcile their content.
+        // Visit all edges before flattening so that even a cycle on an alternative path fails.
+        var edges = host.Aliases.Concat(peer.Aliases).Distinct().ToLookup(edge => edge.Key, edge => edge.Value);
+        var incoming = edges.SelectMany(group => group).GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+        var pending = new Queue<Guid>(edges.Select(g => g.Key).Where(id => !incoming.ContainsKey(id)));
+        var order = new Stack<Guid>();
+        while (pending.TryDequeue(out var source))
+        {
+            order.Push(source);
+            foreach (var target in edges[source])
+                if (--incoming[target] == 0 && edges.Contains(target)) pending.Enqueue(target);
+        }
+        if (order.Count != edges.Count) throw Invalid();
+        foreach (var id in order)
+        {
+            var targets = edges[id].Select(_result.Resolve).Distinct().Order().ToArray();
+            _result.Aliases[id] = targets[0];
+            foreach (var other in targets.Skip(1)) _result.Aliases[other] = targets[0];
+        }
+        FlattenAliases();
     }
 
     private void FlattenAliases()
@@ -188,7 +213,8 @@ internal sealed partial class MergeSession(VaultState host, VaultState peer, Gui
         var stamp = now;
         if (stamp <= a.ModifiedAt) stamp = Next(a.ModifiedAt);
         if (b is not null && stamp <= b.ModifiedAt) stamp = Next(b.ModifiedAt);
-        var name = $"merge-1/{operationId:N}/{_result.Kind}/{id:N}/{a.Revision:N}/{b?.Revision:N}/{choice}";
+        var name = $"merge-1/{operationId:N}/{_result.Kind}/{id:N}/{a.Revision:N}/{b?.Revision:N}/{choice}" +
+                   $"/{item.DraftId:N}/{item.Password?.AuthenticatorEntryId:N}";
         item.Revision = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(name)).AsSpan(0, 16));
         item.Id = id;
         item.Origin = hostDevice;

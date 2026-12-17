@@ -64,6 +64,7 @@ public static class MergeFields
                p.Category == q.Category && p.Notes == q.Notes && p.FreeText == q.FreeText &&
                p.Url == q.Url && p.AuthenticatorEntryId == q.AuthenticatorEntryId &&
                (ignoreDraft || p.PendingPassword == q.PendingPassword) &&
+               p.BackupCodesReplacedAt == q.BackupCodesReplacedAt &&
                p.BackupCodes.SequenceEqual(q.BackupCodes) && p.BackupCodeUses.SequenceEqual(q.BackupCodeUses) &&
                SameTargets(p, q);
     }
