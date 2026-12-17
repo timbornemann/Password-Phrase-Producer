@@ -1,0 +1,211 @@
+using System.Buffers.Binary;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Password_Phrase_Producer.Services.LocalTransfer;
+
+// Every step is exchanged exactly once, in this order, over the authenticated stream.
+internal enum DeviceStep : byte
+{
+    Identity = 1, Permission, Vaults, Context, Index, Delta, Choices, Ready, Stored, Receipt
+}
+
+internal sealed class DeviceChannel : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 32
+    };
+    private readonly Stream _stream;
+    private readonly TcpClient? _client;
+    private readonly byte[] _key;
+    private readonly CancellationTokenSource _lifetime;
+    private Task<byte[]>? _pending;
+    private DeviceStep _next = DeviceStep.Identity;
+    private Guid? _operation;
+    private int _busy;
+    private bool _disposed;
+
+    internal DeviceChannel(Stream stream, TcpClient? client, bool host, Guid session, byte[] key,
+        CancellationToken token)
+    {
+        _stream = stream;
+        _client = client;
+        IsHost = host;
+        SessionId = session;
+        _key = key;
+        _lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (client is not null) _lifetime.Token.Register(client.Dispose);
+    }
+
+    internal bool IsHost { get; }
+    internal Guid SessionId { get; }
+    internal CancellationToken Closed => _lifetime.Token;
+
+    internal byte[] Proof(ReadOnlySpan<byte> data)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return HMACSHA256.HashData(_key, data);
+    }
+
+    internal void BindOperation(Guid operation)
+    {
+        if (_next != DeviceStep.Index || _operation.HasValue || operation == Guid.Empty)
+            throw InvalidFrame();
+        _operation = operation;
+    }
+
+    // While an interactive prompt is open, EOF must also dismiss that prompt.
+    // Read only the fixed header ahead. The body still needs local authorization.
+    internal void WatchForDisconnect() => _pending ??= ReadHeaderAsync();
+
+    private async Task<byte[]> ReadHeaderAsync()
+    {
+        var header = new byte[34];
+        try
+        {
+            await _stream.ReadExactlyAsync(header, Closed).ConfigureAwait(false);
+            return header;
+        }
+        catch
+        {
+            _lifetime.Cancel();
+            throw;
+        }
+    }
+
+    internal async Task<T> ExchangeAsync<T>(DeviceStep step, T local, CancellationToken token)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (step != _next || !Enum.IsDefined(step) || step >= DeviceStep.Index && !_operation.HasValue ||
+            Interlocked.Exchange(ref _busy, 1) != 0) throw InvalidFrame();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, Closed);
+            // The caller supplies the interactive deadline. Once a body begins, it has
+            // a separate short deadline and a hard limit on total decoded bytes.
+            var limit = step switch
+            {
+                DeviceStep.Delta => 128 << 20,
+                DeviceStep.Index or DeviceStep.Choices => 32 << 20,
+                _ => 16 << 10
+            };
+            var operation = _operation ?? SessionId;
+            var header = new byte[34];
+            SessionId.TryWriteBytes(header.AsSpan(0, 16));
+            operation.TryWriteBytes(header.AsSpan(16, 16));
+            header[32] = (byte)step;
+            if (IsHost) await SendAsync().ConfigureAwait(false);
+            var received = await (_pending ?? ReadHeaderAsync()).WaitAsync(timeout.Token).ConfigureAwait(false);
+            _pending = null;
+            header[33] = IsHost ? (byte)0 : (byte)1;
+            if (!header.AsSpan().SequenceEqual(received)) throw InvalidFrame();
+            timeout.CancelAfter(TimeSpan.FromMinutes(2));
+            using var incoming = new BlockStream(_stream, false, limit);
+            var value = await JsonSerializer.DeserializeAsync<T>(incoming, Json, timeout.Token).ConfigureAwait(false);
+            if (value is null || !incoming.Ended) throw InvalidFrame();
+            if (!IsHost) await SendAsync().ConfigureAwait(false);
+            if (step == DeviceStep.Permission && (value is not true || local is not true))
+                throw new OperationCanceledException("Die Verbindung wurde abgelehnt.");
+            _next++;
+            return value;
+
+            async Task SendAsync()
+            {
+                timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                header[33] = IsHost ? (byte)1 : (byte)0;
+                await _stream.WriteAsync(header, timeout.Token).ConfigureAwait(false);
+                using var outgoing = new BlockStream(_stream, true, limit);
+                await JsonSerializer.SerializeAsync(outgoing, local, Json, timeout.Token).ConfigureAwait(false);
+                await _stream.WriteAsync(new byte[4], timeout.Token).ConfigureAwait(false);
+                await _stream.FlushAsync(timeout.Token).ConfigureAwait(false);
+                timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+        catch
+        {
+            _lifetime.Cancel();
+            throw;
+        }
+        finally { Volatile.Write(ref _busy, 0); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        CryptographicOperations.ZeroMemory(_key);
+        _lifetime.Cancel();
+        if (_pending is not null)
+        {
+            try { await _pending.ConfigureAwait(false); }
+            catch { /* Closing an idle connection interrupts its pending read. */ }
+        }
+        _stream.Dispose();
+        _client?.Dispose();
+        _lifetime.Dispose();
+    }
+
+    private static InvalidDataException InvalidFrame() =>
+        new("Ungültige, unvollständige oder unerwartete Nachricht beim Geräteabgleich.");
+
+    // JSON is streamed directly through TLS. No full-size serialized vault copy.
+    // An explicit zero terminator distinguishes a complete frame from a broken link.
+    private sealed class BlockStream(Stream stream, bool writing, int limit) : Stream
+    {
+        private const int BlockLimit = 64 * 1024;
+        private readonly byte[] _length = new byte[4];
+        private int _remaining;
+        private int _total;
+        internal bool Ended { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (Ended || buffer.IsEmpty) return 0;
+            if (_remaining == 0)
+            {
+                await stream.ReadExactlyAsync(_length, token).ConfigureAwait(false);
+                _remaining = BinaryPrimitives.ReadInt32BigEndian(_length);
+                if (_remaining == 0)
+                {
+                    Ended = true;
+                    return 0;
+                }
+                if (_remaining is < 0 or > BlockLimit || _remaining > limit - _total) throw InvalidFrame();
+                _total += _remaining;
+            }
+            var count = Math.Min(buffer.Length, _remaining);
+            await stream.ReadExactlyAsync(buffer[..count], token).ConfigureAwait(false);
+            _remaining -= count;
+            return count;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            if (buffer.Length > limit - _total) throw InvalidFrame();
+            _total += buffer.Length;
+            while (!buffer.IsEmpty)
+            {
+                var count = Math.Min(buffer.Length, BlockLimit);
+                BinaryPrimitives.WriteInt32BigEndian(_length, count);
+                await stream.WriteAsync(_length, token).ConfigureAwait(false);
+                await stream.WriteAsync(buffer[..count], token).ConfigureAwait(false);
+                buffer = buffer[count..];
+            }
+        }
+
+        public override bool CanRead => !writing;
+        public override bool CanWrite => writing;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}

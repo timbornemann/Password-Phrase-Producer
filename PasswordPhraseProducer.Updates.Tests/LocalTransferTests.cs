@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.PasswordGenerationTechniques.DicewareTechnique;
+using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.LocalTransfer;
 using Password_Phrase_Producer.Services.Qr;
 using Password_Phrase_Producer.Services.Storage;
@@ -59,6 +60,13 @@ public sealed class LocalTransferTests
         Assert.Throws<InvalidDataException>(() => LocalTransferTicket.ParseManual("192.168.1.2", "0", phrase));
         Assert.Throws<InvalidDataException>(() => LocalTransferTicket.ParseManual("192.168.1.2", "443", "one two"));
 
+        Assert.StartsWith("ppp-transfer:v2:", ticket.ToQrText());
+        var old = ticket.ToQrText().Replace(":v2:", ":v1:");
+        Assert.Contains("aktualisiere", Assert.Throws<InvalidDataException>(() =>
+            LocalTransferTicket.ParseQrText(old)).Message);
+        Assert.Throws<InvalidDataException>(() => (ticket with { SessionId = Guid.Empty }).ToQrText());
+        Assert.Throws<InvalidDataException>(() => LocalTransferTicket.ParseManual("10.1", "443", phrase));
+
         var encoded = new QRCodeWriter().encode(ticket.ToQrText(), BarcodeFormat.QR_CODE, 0, 0);
         const int scale = 3;
         var side = (encoded.Width + 8) * scale;
@@ -100,65 +108,83 @@ public sealed class LocalTransferTests
         var address = LocalTransferAddresses.Find().FirstOrDefault();
         Assert.NotNull(address);
         var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var backup = CreateEmptyBackup(phrase);
-        var expected = backup.ToArray();
-        var approvals = 0;
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, backup, () =>
+        await using var host = LocalTransferProtocol.Host(address, phrase);
+        var accept = host.AcceptAsync();
+        var wrongSession = host.Ticket with { SessionId = Guid.NewGuid() };
+        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.JoinAsync(wrongSession));
+        var wrongWords = host.Ticket with { Phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase() };
+        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.JoinAsync(wrongWords));
+        Assert.False(accept.IsCompleted);
+        await using var peer = await LocalTransferProtocol.JoinAsync(host.Ticket);
+        await using var server = await accept;
+        Assert.Equal(server.SessionId, peer.SessionId);
+        Assert.True(server.IsHost);
+        Assert.False(peer.IsHost);
+        Assert.Equal(server.Proof("test"u8), peer.Proof("test"u8));
+        Assert.NotEqual(server.Proof("host"u8), peer.Proof("peer"u8));
+        Assert.DoesNotContain(new IPEndPoint(address, host.Ticket.Port),
+            System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners());
+
+        foreach (var step in Enum.GetValues<DeviceStep>())
         {
-            approvals++;
-            return Task.FromResult(true);
-        });
-        var progress = new ReceiveProgress();
-        var wrongSession = sender.Ticket with { SessionId = Guid.NewGuid() };
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongSession, progress: progress));
-        var wrongWords = sender.Ticket with { Phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase() };
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(wrongWords, progress: progress));
-        Assert.Empty(progress.Stages);
-        Assert.Equal(0, approvals);
-        var received = await LocalTransferProtocol.ReceiveAsync(sender.Ticket);
-        await sender.Completion;
-        Assert.Equal(expected, received);
-        Assert.Equal(1, approvals);
-        Assert.True(LocalBackupVerifier.Verify(received, phrase).PasswordVault);
+            if (step == DeviceStep.Index)
+            {
+                var operation = Guid.NewGuid();
+                server.BindOperation(operation);
+                peer.BindOperation(operation);
+            }
+            if (step == DeviceStep.Permission)
+            {
+                var permission = server.ExchangeAsync(step, true, default);
+                Assert.True(await peer.ExchangeAsync(step, true, default));
+                Assert.True(await permission);
+                continue;
+            }
+
+            var content = new string('a', step == DeviceStep.Delta ? 500_000 : 128);
+            var exchanged = server.ExchangeAsync(step, content, default);
+            Assert.Equal(content, await peer.ExchangeAsync(step, "peer", default));
+            Assert.Equal("peer", await exchanged);
+        }
+
     }
 
     [Fact]
     public async Task ThreeBadConnectionsEndSessionAndCancellationClosesListener()
     {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
+        var address = LocalTransferAddresses.Find().First();
         var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, CreateEmptyBackup(phrase),
-            () => Task.FromResult(true));
+        await using var host = LocalTransferProtocol.Host(address, phrase);
+        var accept = host.AcceptAsync();
         for (var index = 0; index < 3; index++)
-            await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(
-                sender.Ticket with { SessionId = Guid.NewGuid() }));
-        await Assert.ThrowsAsync<AuthenticationException>(() => sender.Completion);
+            await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.JoinAsync(
+                host.Ticket with { SessionId = Guid.NewGuid() }));
+        await Assert.ThrowsAsync<AuthenticationException>(() => accept);
 
-        await using var canceled = LocalTransferProtocol.StartSend(address, phrase, CreateEmptyBackup(phrase),
-            () => Task.FromResult(true));
-        canceled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled.Completion);
+        using var cts = new CancellationTokenSource();
+        await using var canceled = LocalTransferProtocol.Host(address, phrase, cts.Token);
+        var waiting = canceled.AcceptAsync();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        using var probe = new TcpListener(address, canceled.Ticket.Port);
+        probe.Start();
 
-        await using var expired = LocalTransferProtocol.StartSend(address, phrase, CreateEmptyBackup(phrase),
-            () => Task.FromResult(true), lifetime: TimeSpan.FromMilliseconds(80));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => expired.Completion);
+        await using var expired = LocalTransferProtocol.Host(address, phrase, lifetime: TimeSpan.FromMilliseconds(80));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(expired.AcceptAsync);
     }
 
     [Fact]
     public async Task BrokenTlsHandshakesDoNotUseUpPasswordAttempts()
     {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
+        var address = LocalTransferAddresses.Find().First();
         var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var expected = CreateEmptyBackup(phrase);
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, expected.ToArray(),
-            () => Task.FromResult(true));
+        await using var host = LocalTransferProtocol.Host(address, phrase);
+        var accept = host.AcceptAsync();
 
         for (var index = 0; index < 4; index++)
         {
             using var client = new TcpClient(AddressFamily.InterNetwork);
-            await client.ConnectAsync(address, sender.Ticket.Port);
+            await client.ConnectAsync(address, host.Ticket.Port);
             var stream = client.GetStream();
             await stream.WriteAsync("not tls"u8.ToArray());
             client.Client.Shutdown(SocketShutdown.Send);
@@ -171,121 +197,134 @@ public sealed class LocalTransferTests
             catch (IOException) { /* A TLS alert may reset the plaintext socket. */ }
         }
 
-        var received = await LocalTransferProtocol.ReceiveAsync(sender.Ticket);
-        await sender.Completion;
-        Assert.Equal(expected, received);
-    }
-
-    [Fact]
-    public async Task ReceiverReportsWaitingWhileTheSenderDecidesAndReceivingOnlyAfterApproval()
-    {
-        var address = LocalTransferAddresses.Find().First();
-        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var expected = CreateEmptyBackup(phrase);
-        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, expected.ToArray(), () =>
-        {
-            shown.SetResult();
-            return approval.Task;
-        });
-        var progress = new ReceiveProgress();
-        var receive = LocalTransferProtocol.ReceiveAsync(sender.Ticket, progress: progress);
-        try
-        {
-            await Task.WhenAll(shown.Task, progress.Waiting.Task).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.False(receive.IsCompleted);
-            Assert.Equal(LocalReceiveStage.WaitingForApproval, Assert.Single(progress.Stages));
-            approval.SetResult(true);
-            Assert.Equal(expected, await receive.WaitAsync(TimeSpan.FromSeconds(10)));
-            await sender.Completion;
-            Assert.Equal(new[] { LocalReceiveStage.WaitingForApproval, LocalReceiveStage.Receiving }, progress.Stages);
-        }
-        finally { approval.TrySetResult(false); }
-    }
-
-    [Fact]
-    public async Task SenderApprovalIsRequiredBeforeBackupIsSent()
-    {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
-        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var approvals = 0;
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, CreateEmptyBackup(phrase), () =>
-        {
-            approvals++;
-            return Task.FromResult(false);
-        });
-        var progress = new ReceiveProgress();
-        await Assert.ThrowsAsync<AuthenticationException>(() => LocalTransferProtocol.ReceiveAsync(sender.Ticket, progress: progress));
-        Assert.Equal(LocalReceiveStage.WaitingForApproval, Assert.Single(progress.Stages));
-        Assert.Equal(1, approvals);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.Completion);
-    }
-
-    [Fact]
-    public async Task CancellingDuringSenderApprovalReleasesTheBackupWithoutWaitingForTheDialog()
-    {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
-        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var backup = CreateEmptyBackup(phrase);
-        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, backup, () =>
-        {
-            shown.TrySetResult();
-            return approval.Task;
-        });
-        var receive = LocalTransferProtocol.ReceiveAsync(sender.Ticket);
-        try
-        {
-            await shown.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            sender.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                sender.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.True(backup.All(value => value == 0));
-            await Assert.ThrowsAnyAsync<IOException>(() => receive.WaitAsync(TimeSpan.FromSeconds(5)));
-        }
-        finally { approval.TrySetResult(false); }
-    }
-
-    [Fact]
-    public async Task ManualAddressAndWordsCanReceiveWithoutQrSessionId()
-    {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
-        var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-        var expected = CreateEmptyBackup(phrase);
-        await using var sender = LocalTransferProtocol.StartSend(address, phrase, expected.ToArray(),
-            () => Task.FromResult(true));
-        var manual = LocalTransferTicket.ParseManual(address.ToString(), sender.Ticket.Port.ToString(), phrase);
+        var manual = LocalTransferTicket.ParseManual(address.ToString(), host.Ticket.Port.ToString(), phrase);
         Assert.Null(manual.SessionId);
-        var bytes = await LocalTransferProtocol.ReceiveAsync(manual);
-        await sender.Completion;
-        Assert.Equal(expected, bytes);
+        await using var peer = await LocalTransferProtocol.JoinAsync(manual);
+        await using var server = await accept;
+        Assert.Equal(server.SessionId, peer.SessionId);
+
+        server.WatchForDisconnect();
+        await peer.DisposeAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.Delay(Timeout.Infinite, server.Closed).WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Theory]
     [InlineData("certificate")]
-    [InlineData("oversize")]
-    [InlineData("truncated")]
-    public async Task ReceiverRejectsForgedCertificateAndInvalidPayloads(string fault)
+    [InlineData("version")]
+    [InlineData("finish")]
+    public async Task RejectsForgedCertificateInvalidFinishAndOldVersion(string fault)
     {
-        var address = LocalTransferAddresses.Find().FirstOrDefault();
-        Assert.NotNull(address);
+        var address = LocalTransferAddresses.Find().First();
         var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
         var sessionId = Guid.NewGuid();
         using var listener = new TcpListener(address, 0);
         listener.Start();
         var ticket = new LocalTransferTicket(address, ((IPEndPoint)listener.LocalEndpoint).Port, phrase, sessionId);
         var fake = RunFakeServerAsync(listener, phrase, sessionId, fault);
-        var receiverError = await Record.ExceptionAsync(() => LocalTransferProtocol.ReceiveAsync(ticket));
-        var senderError = await Record.ExceptionAsync(() => fake);
-        Assert.Null(senderError);
-        if (fault == "truncated") Assert.IsAssignableFrom<IOException>(receiverError);
-        else if (fault == "certificate") Assert.IsType<AuthenticationException>(receiverError);
-        else Assert.IsType<InvalidDataException>(receiverError);
+        var error = await Record.ExceptionAsync(() => LocalTransferProtocol.JoinAsync(ticket));
+        await fake;
+        if (fault == "version")
+            Assert.Equal(LocalTransferTicket.UnsupportedVersion, Assert.IsType<InvalidDataException>(error).Message);
+        else Assert.IsType<AuthenticationException>(error);
+    }
+
+    [Theory]
+    [InlineData("order")]
+    [InlineData("oversize")]
+    [InlineData("negative")]
+    [InlineData("truncated")]
+    [InlineData("duplicate")]
+    [InlineData("session")]
+    [InlineData("operation")]
+    [InlineData("role")]
+    [InlineData("denied")]
+    public async Task InvalidFramesAndMissingAuthorizationNeverReleaseVaultData(string fault)
+    {
+        var session = Guid.NewGuid();
+        var header = Frame(session, DeviceStep.Identity);
+        if (fault == "session") header[0] ^= 1;
+        if (fault == "operation") header[16] ^= 1;
+        if (fault == "order") header[32] = (byte)DeviceStep.Delta;
+        if (fault == "role") header[33] = 0;
+        if (fault == "oversize") BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(34), 65537);
+        if (fault == "negative") BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(34), -1);
+        if (fault == "truncated") header = header[..^1];
+        if (fault == "duplicate") header = [.. header, .. header];
+        if (fault == "denied") header = [.. header, .. Frame(session, DeviceStep.Permission, false)];
+
+        var wire = new ScriptedWire(header);
+        var key = RandomNumberGenerator.GetBytes(32);
+        await using var channel = new DeviceChannel(wire, null, false, session, key, default);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            channel.ExchangeAsync(DeviceStep.Index, "vault-data", default));
+        Assert.Equal(0, wire.Output.Length);
+
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            await channel.ExchangeAsync(DeviceStep.Identity, true, default);
+            await channel.ExchangeAsync(DeviceStep.Permission, true, default);
+            await channel.ExchangeAsync(DeviceStep.Vaults, "vault-data", default);
+        });
+        if (fault == "denied") Assert.IsType<OperationCanceledException>(error);
+        else if (fault == "truncated") Assert.IsType<EndOfStreamException>(error);
+        else Assert.IsType<InvalidDataException>(error);
+        Assert.DoesNotContain("vault-data", Encoding.UTF8.GetString(wire.Output.ToArray()));
+        Assert.True(channel.Closed.IsCancellationRequested);
+        await channel.DisposeAsync();
+        Assert.All(key, value => Assert.Equal(0, value));
+    }
+
+    private static byte[] Frame(Guid session, DeviceStep step, bool value = true)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(value);
+        return [.. session.ToByteArray(), .. session.ToByteArray(), (byte)step, 1,
+            0, 0, 0, (byte)data.Length, .. data, 0, 0, 0, 0];
+    }
+
+    private sealed class ScriptedWire(byte[] data) : MemoryStream(data)
+    {
+        internal MemoryStream Output { get; } = new();
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default) =>
+            Output.WriteAsync(buffer, token);
+    }
+
+    [Fact]
+    public async Task IndexOmitsUnchangedItemsAndReportsAndChecksReconstructedSnapshot()
+    {
+        await using var channel = new DeviceChannel(new MemoryStream(), null, true,
+            Guid.NewGuid(), RandomNumberGenerator.GetBytes(32), default);
+        var known = new SyncItem
+        {
+            Id = Guid.NewGuid(), Revision = Guid.NewGuid(), ModifiedAt = DateTimeOffset.UtcNow, IsDeleted = true
+        };
+        var changed = new SyncItem
+        {
+            Id = Guid.NewGuid(), Revision = Guid.NewGuid(), ModifiedAt = DateTimeOffset.UtcNow, IsDeleted = true
+        };
+        var state = new VaultState { Kind = VaultKind.Password };
+        state.Items.Add(known.Id, known);
+        var report = new SyncReport
+        {
+            OperationId = Guid.NewGuid(), HostDevice = Guid.NewGuid(), PeerDevice = Guid.NewGuid(),
+            HostName = "PC", PeerName = "Telefon", Started = DateTimeOffset.UtcNow, Completed = true
+        };
+        var old = new DeviceSnapshot { Vaults = [state] };
+        old.History.Reports.Add(report.OperationId, report);
+        var current = SnapshotJson.Copy(old);
+        current.Vaults[0].Items.Add(changed.Id, changed);
+        var newer = DeviceIndex.Create(current, channel, default);
+        var older = DeviceIndex.Create(old, channel, default);
+        var delta = newer.Delta(current, older);
+        Assert.Equal(changed.Id, Assert.Single(delta.Vaults[0].Items).Key);
+        Assert.Empty(delta.History.Reports);
+        Assert.Equal(current.Fingerprint(), newer.Reconstruct(delta, old, older, channel).Fingerprint());
+        var omitted = newer.Delta(current, older);
+        omitted.Vaults[0].Items.Clear();
+        Assert.Throws<InvalidDataException>(() => newer.Reconstruct(omitted, old, older, channel));
+        var altered = newer.Delta(current, older);
+        altered.Vaults[0].Purged = [Guid.NewGuid()];
+        Assert.Throws<InvalidDataException>(() => newer.Reconstruct(altered, old, older, channel));
     }
 
     [Fact]
@@ -316,18 +355,6 @@ public sealed class LocalTransferTests
             .MergeEntries(Array.Empty<PasswordVaultEntry>(), incoming).MergedEntries.Count);
     }
 
-    private sealed class ReceiveProgress : IProgress<LocalReceiveStage>
-    {
-        public List<LocalReceiveStage> Stages { get; } = [];
-        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void Report(LocalReceiveStage stage)
-        {
-            Stages.Add(stage);
-            if (stage == LocalReceiveStage.WaitingForApproval) Waiting.TrySetResult();
-        }
-    }
-
     private static async Task RunFakeServerAsync(TcpListener listener, string phrase, Guid sessionId, string fault)
     {
         using var client = await listener.AcceptTcpClientAsync();
@@ -344,22 +371,17 @@ public sealed class LocalTransferTests
         var secret = Rfc2898DeriveBytes.Pbkdf2(phrase, salt, 600_000, HashAlgorithmName.SHA256, 32);
         var certHash = fault == "certificate" ? RandomNumberGenerator.GetBytes(32) :
             SHA256.HashData(certificate.RawData);
-        var proofData = Encoding.ASCII.GetBytes("PPP-LAN-1/server")
+        var proofData = Encoding.ASCII.GetBytes("PPP-LAN-2/host")
             .Concat(sessionId.ToByteArray()).Concat(serverNonce).Concat(certHash).ToArray();
         var proof = HMACSHA256.HashData(secret, proofData);
-        var header = Encoding.ASCII.GetBytes("PPP-LAN-1").Concat(sessionId.ToByteArray())
+        var header = Encoding.ASCII.GetBytes(fault == "version" ? "PPP-LAN-1" : "PPP-LAN-2").Concat(sessionId.ToByteArray())
             .Concat(salt).Concat(serverNonce).Concat(proof).ToArray();
         await tls.WriteAsync(header);
         await tls.FlushAsync();
-        if (fault == "certificate") return;
+        if (fault != "finish") return;
         var reply = new byte[64];
         await tls.ReadExactlyAsync(reply);
-        await tls.WriteAsync(new byte[] { 1 });
-        var length = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(length, fault == "oversize" ? BackupInput.MaxBytes + 1 : 24);
-        await tls.WriteAsync(length);
-        if (fault == "truncated") await tls.WriteAsync(new byte[3]);
-        await tls.FlushAsync();
+        await tls.WriteAsync(new byte[32]);
     }
 
     private static byte[] CreateEmptyBackup(string phrase)
