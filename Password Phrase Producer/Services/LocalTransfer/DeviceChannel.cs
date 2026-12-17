@@ -24,6 +24,7 @@ internal sealed class DeviceChannel : IAsyncDisposable
     private readonly byte[] _key;
     private readonly CancellationTokenSource _lifetime;
     private Task<byte[]>? _pending;
+    private Task<byte[]>? _earlyControl;
     private DeviceStep _next = DeviceStep.Identity;
     private Guid? _operation;
     private int _busy;
@@ -58,9 +59,46 @@ internal sealed class DeviceChannel : IAsyncDisposable
         _operation = operation;
     }
 
-    // While an interactive prompt is open, EOF must also dismiss that prompt.
-    // Read only the fixed header ahead. The body still needs local authorization.
-    internal void WatchForDisconnect() => _pending ??= ReadHeaderAsync();
+    // EOF must dismiss the local prompt even when the host already confirmed
+    // or unlocked and is now waiting for us. Buffer only these small control
+    // messages. An index or entry is never accepted ahead of local approval.
+    internal void WatchForDisconnect()
+    {
+        _pending ??= ReadHeaderAsync();
+        if (!IsHost && _next is DeviceStep.Permission or DeviceStep.Context)
+            _earlyControl ??= ReadControlAsync(_pending, _next);
+    }
+
+    private async Task<byte[]> ReadControlAsync(Task<byte[]> first, DeviceStep step)
+    {
+        try
+        {
+            var header = await first.ConfigureAwait(false);
+            if (!header.AsSpan().SequenceEqual(Header(step, true))) throw InvalidFrame();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Closed);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            using var source = new BlockStream(_stream, false, 16 << 10);
+            using var body = new MemoryStream();
+            await source.CopyToAsync(body, 4096, timeout.Token).ConfigureAwait(false);
+            _pending = ReadHeaderAsync();
+            return body.ToArray();
+        }
+        catch
+        {
+            _lifetime.Cancel();
+            throw;
+        }
+    }
+
+    private byte[] Header(DeviceStep step, bool host)
+    {
+        var header = new byte[34];
+        SessionId.TryWriteBytes(header.AsSpan(0, 16));
+        (_operation ?? SessionId).TryWriteBytes(header.AsSpan(16, 16));
+        header[32] = (byte)step;
+        header[33] = host ? (byte)1 : (byte)0;
+        return header;
+    }
 
     private async Task<byte[]> ReadHeaderAsync()
     {
@@ -93,20 +131,25 @@ internal sealed class DeviceChannel : IAsyncDisposable
                 DeviceStep.Index or DeviceStep.Choices => 32 << 20,
                 _ => 16 << 10
             };
-            var operation = _operation ?? SessionId;
-            var header = new byte[34];
-            SessionId.TryWriteBytes(header.AsSpan(0, 16));
-            operation.TryWriteBytes(header.AsSpan(16, 16));
-            header[32] = (byte)step;
             if (IsHost) await SendAsync().ConfigureAwait(false);
-            var received = await (_pending ?? ReadHeaderAsync()).WaitAsync(timeout.Token).ConfigureAwait(false);
-            _pending = null;
-            header[33] = IsHost ? (byte)0 : (byte)1;
-            if (!header.AsSpan().SequenceEqual(received)) throw InvalidFrame();
-            timeout.CancelAfter(TimeSpan.FromMinutes(2));
-            using var incoming = new BlockStream(_stream, false, limit);
-            var value = await JsonSerializer.DeserializeAsync<T>(incoming, Json, timeout.Token).ConfigureAwait(false);
-            if (value is null || !incoming.Ended) throw InvalidFrame();
+            T? value;
+            if (_earlyControl != null)
+            {
+                var buffered = await _earlyControl.WaitAsync(timeout.Token).ConfigureAwait(false);
+                _earlyControl = null;
+                value = JsonSerializer.Deserialize<T>(buffered, Json);
+            }
+            else
+            {
+                var received = await (_pending ?? ReadHeaderAsync()).WaitAsync(timeout.Token).ConfigureAwait(false);
+                _pending = null;
+                if (!received.AsSpan().SequenceEqual(Header(step, !IsHost))) throw InvalidFrame();
+                timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                using var incoming = new BlockStream(_stream, false, limit);
+                value = await JsonSerializer.DeserializeAsync<T>(incoming, Json, timeout.Token).ConfigureAwait(false);
+                if (!incoming.Ended) throw InvalidFrame();
+            }
+            if (value is null) throw InvalidFrame();
             if (!IsHost) await SendAsync().ConfigureAwait(false);
             if (step == DeviceStep.Permission && (value is not true || local is not true))
                 throw new OperationCanceledException("Die Verbindung wurde abgelehnt.");
@@ -116,8 +159,7 @@ internal sealed class DeviceChannel : IAsyncDisposable
             async Task SendAsync()
             {
                 timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                header[33] = IsHost ? (byte)1 : (byte)0;
-                await _stream.WriteAsync(header, timeout.Token).ConfigureAwait(false);
+                await _stream.WriteAsync(Header(step, IsHost), timeout.Token).ConfigureAwait(false);
                 using var outgoing = new BlockStream(_stream, true, limit);
                 await JsonSerializer.SerializeAsync(outgoing, local, Json, timeout.Token).ConfigureAwait(false);
                 await _stream.WriteAsync(new byte[4], timeout.Token).ConfigureAwait(false);
@@ -139,6 +181,11 @@ internal sealed class DeviceChannel : IAsyncDisposable
         _disposed = true;
         CryptographicOperations.ZeroMemory(_key);
         _lifetime.Cancel();
+        if (_earlyControl is not null)
+        {
+            try { await _earlyControl.ConfigureAwait(false); }
+            catch { /* The prompt may have been canceled before receiving the control message. */ }
+        }
         if (_pending is not null)
         {
             try { await _pending.ConfigureAwait(false); }

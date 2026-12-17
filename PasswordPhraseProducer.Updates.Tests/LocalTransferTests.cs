@@ -393,13 +393,59 @@ public sealed class LocalTransferTests
         Assert.Equal(pc.State.Fingerprint(), phone.State.Fingerprint());
     }
 
-    private static async Task SyncAsync(SessionFixture first, SessionFixture second)
+    [Theory]
+    [InlineData("allow")]
+    [InlineData("unlock")]
+    [InlineData("review")]
+    public async Task RemoteLockCancelsTheOutstandingPromptBeforeEitherWorkspaceCanSave(string step)
+    {
+        var host = new SessionFixture("PC", Guid.NewGuid());
+        var peer = new SessionFixture("Telefon", Guid.NewGuid());
+        var waiting = step == "review" ? host : peer;
+        var activity = new LocalTransferActivity();
+        var stop = activity.Begin();
+        waiting.PauseAt = step;
+        try
+        {
+            var sync = SyncAsync(host, peer, step == "review" ? default : stop.Token,
+                step == "review" ? stop.Token : default);
+            await waiting.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            activity.CancelAll();
+            var failure = await Record.ExceptionAsync(() => sync.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(failure);
+            Assert.IsNotType<TimeoutException>(failure);
+            Assert.True(waiting.Dismissed);
+            Assert.False(host.Saved.Task.IsCompleted);
+            Assert.False(peer.Saved.Task.IsCompleted);
+            Assert.Null(host.Pending);
+            Assert.Null(peer.Pending);
+        }
+        finally { activity.End(stop); }
+    }
+
+    [Fact]
+    public async Task DisconnectAfterEarlyHostApprovalStillClosesTheWaitingPeer()
+    {
+        var id = Guid.NewGuid();
+        var stream = new ScriptedWire([.. Frame(id, DeviceStep.Identity), .. Frame(id, DeviceStep.Permission)]);
+        await using var channel = new DeviceChannel(stream, null, false, id, new byte[32], default);
+        Assert.True(await channel.ExchangeAsync(DeviceStep.Identity, true, default));
+        channel.WatchForDisconnect();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.Delay(Timeout.Infinite, channel.Closed).WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(Frame(id, DeviceStep.Identity).Length, stream.Output.Length);
+    }
+
+    private static async Task SyncAsync(SessionFixture first, SessionFixture second,
+        CancellationToken stopHost = default, CancellationToken stopPeer = default)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, stopHost);
+        using var peerStop = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, stopPeer);
         await using var host = LocalTransferProtocol.Host(LocalTransferAddresses.Find().First(),
-            AdaptiveDicewareTechnique.GenerateSessionPhrase(), limit.Token);
+            AdaptiveDicewareTechnique.GenerateSessionPhrase(), hostStop.Token);
         var accepting = host.AcceptAsync();
-        var peer = await LocalTransferProtocol.JoinAsync(host.Ticket, limit.Token);
+        var peer = await LocalTransferProtocol.JoinAsync(host.Ticket, peerStop.Token);
         var server = await accepting;
         await Task.WhenAll(RunAsync(server, first), RunAsync(peer, second));
 
@@ -424,6 +470,17 @@ public sealed class LocalTransferTests
         internal bool Prepared { get; private set; }
         internal bool Resuming { get; private set; }
         internal int Completed { get; private set; }
+        internal string? PauseAt { get; set; }
+        internal TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Dismissed { get; private set; }
+
+        private async Task PromptAsync(string step, CancellationToken token)
+        {
+            if (PauseAt != step) return;
+            Paused.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { Dismissed = true; }
+        }
 
         internal SessionFixture(string name, Guid id)
         {
@@ -479,14 +536,17 @@ public sealed class LocalTransferTests
         }
 
         public void Status(string message, bool waiting, bool saving) { }
-        public Task<bool> AllowAsync(string peer, string verification, CancellationToken token) =>
-            Task.FromResult(!DenyPairing);
+        public async Task<bool> AllowAsync(string peer, string verification, CancellationToken token)
+        {
+            await PromptAsync("allow", token);
+            return !DenyPairing;
+        }
         public Task<LocalBackupContents> ConfiguredAsync(CancellationToken token) =>
             Task.FromResult(new LocalBackupContents(State.Vaults.Count > 0, false, false));
-        public Task PrepareAsync(LocalBackupContents required, CancellationToken token)
+        public async Task PrepareAsync(LocalBackupContents required, CancellationToken token)
         {
+            await PromptAsync("unlock", token);
             Prepared = true;
-            return Task.CompletedTask;
         }
 
         public Task CreateMissingAsync(CancellationToken token)
@@ -495,12 +555,13 @@ public sealed class LocalTransferTests
             return Task.CompletedTask;
         }
 
-        public Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,
+        public async Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,
             string peer, bool resuming, CancellationToken token)
         {
+            await PromptAsync("review", token);
             Resuming = resuming;
-            return Task.FromResult(CancelReview ? null :
-                preview.Conflicts.ToDictionary(c => c.Key, c => c.Decision ?? MergeChoice.Host));
+            return CancelReview ? null :
+                preview.Conflicts.ToDictionary(c => c.Key, c => c.Decision ?? MergeChoice.Host);
         }
     }
 
