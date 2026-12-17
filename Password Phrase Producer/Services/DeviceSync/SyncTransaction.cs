@@ -24,12 +24,30 @@ internal static class SyncTransaction
         public Dictionary<string, string?> Original { get; } = [];
         public Dictionary<string, byte[]?> Changes { get; } = [];
         public List<Func<Task>> Callbacks { get; } = [];
+        public HashSet<SemaphoreSlim> Held { get; } = [];
+
+        public void ReleaseVaults()
+        {
+            foreach (var gate in Held) gate.Release();
+            Held.Clear();
+        }
     }
 
     private static IEnumerable<string> Allowed => StartupDataGuard.DataFiles
         .Append("totp_deletions.json.enc").Where(x => x != Journal);
 
     internal static bool IsStaging => Current.Value != null;
+
+    // The transaction's staging delegate runs sequentially. Keep each editor's gate from
+    // its first read up to publication, including verification reads of the staged data.
+    internal static async Task HoldAsync(SemaphoreSlim gate, CancellationToken token)
+    {
+        var batch = Current.Value ?? throw new InvalidOperationException();
+        if (batch.Held.Contains(gate)) return;
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        batch.Held.Add(gate);
+    }
+
     internal static void AfterCommit(Action action)
     {
         if (Current.Value is { } batch) batch.Callbacks.Add(() => { action(); return Task.CompletedTask; });
@@ -172,10 +190,15 @@ internal static class SyncTransaction
                 }
             }
             finally { Files.Release(); }
+            batch.ReleaseVaults();
             foreach (var callback in batch.Callbacks) await callback().ConfigureAwait(false);
         }
         catch { operation.Failed(); throw; }
-        finally { Transactions.Release(); }
+        finally
+        {
+            batch.ReleaseVaults();
+            Transactions.Release();
+        }
     }
 
     internal static async Task RecoverAsync(string directory, IAppLockService app)

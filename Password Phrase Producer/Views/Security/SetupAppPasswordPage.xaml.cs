@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Maui.Controls;
 using Password_Phrase_Producer.Services.Security;
+using Password_Phrase_Producer.Services.DeviceSync;
 
 namespace Password_Phrase_Producer.Views.Security;
 
@@ -9,10 +10,13 @@ public partial class SetupAppPasswordPage : ContentPage
     private readonly IAppLockService _appLockService;
     private bool _isBusy;
 
-    public SetupAppPasswordPage(IAppLockService appLockService)
+    private readonly SyncWorkspace _workspace;
+
+    public SetupAppPasswordPage(IAppLockService appLockService, SyncWorkspace workspace)
     {
         InitializeComponent();
         _appLockService = appLockService;
+        _workspace = workspace;
         PasswordEntry.TextChanged += (_, e) => StrengthMeter.Password = e.NewTextValue;
     }
 
@@ -41,6 +45,7 @@ public partial class SetupAppPasswordPage : ContentPage
         try
         {
             await _appLockService.SetupAsync(password, enableBiometrics);
+            await _workspace.InitializeAsync();
             if (Application.Current?.MainPage != this || !_appLockService.IsUnlocked) return;
             var shell = new AppShell();
             Application.Current.MainPage = shell;

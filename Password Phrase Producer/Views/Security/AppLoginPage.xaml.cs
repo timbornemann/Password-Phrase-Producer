@@ -2,12 +2,14 @@ using System;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 using Password_Phrase_Producer.Services.Security;
+using Password_Phrase_Producer.Services.DeviceSync;
 
 namespace Password_Phrase_Producer.Views.Security;
 
 public partial class AppLoginPage : ContentPage
 {
     private readonly IAppLockService _appLockService;
+    private readonly SyncWorkspace _workspace;
     private readonly IUnlockAttemptGate _attemptGate;
     private readonly IRecoveryQuestionsService _recoveryQuestions;
     private Microsoft.Maui.Dispatching.IDispatcherTimer? _timer;
@@ -17,10 +19,11 @@ public partial class AppLoginPage : ContentPage
     private bool IsCurrent => _isVisible && Application.Current?.MainPage == this;
 
     public AppLoginPage(IAppLockService appLockService, IUnlockAttemptGate attemptGate,
-        IRecoveryQuestionsService recoveryQuestions)
+        IRecoveryQuestionsService recoveryQuestions, SyncWorkspace workspace)
     {
         InitializeComponent();
         _appLockService = appLockService;
+        _workspace = workspace;
         _attemptGate = attemptGate;
         _recoveryQuestions = recoveryQuestions;
     }
@@ -93,7 +96,7 @@ public partial class AppLoginPage : ContentPage
             if (!IsCurrent) return;
             if (success && _appLockService.IsUnlocked)
             {
-                Application.Current!.MainPage = new AppShell();
+                await OpenAppAsync();
             }
             else
             {
@@ -124,7 +127,7 @@ public partial class AppLoginPage : ContentPage
             var success = await _appLockService.UnlockWithBiometricsAsync();
             if (!IsCurrent) return;
             if (success && _appLockService.IsUnlocked)
-                Application.Current!.MainPage = new AppShell();
+                await OpenAppAsync();
             else
             {
                 ErrorLabel.Text = "Biometrische Entsperrung fehlgeschlagen oder abgebrochen.";
@@ -137,6 +140,12 @@ public partial class AppLoginPage : ContentPage
             ErrorLabel.IsVisible = true;
         }
         finally { _isBusy = false; await RefreshStatusAsync(); }
+    }
+
+    private async Task OpenAppAsync()
+    {
+        await _workspace.InitializeAsync();
+        if (IsCurrent && _appLockService.IsUnlocked) Application.Current!.MainPage = new AppShell();
     }
 
     private async void OnRecoveryClicked(object sender, EventArgs e)

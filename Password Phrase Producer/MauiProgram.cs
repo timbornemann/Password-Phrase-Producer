@@ -114,6 +114,7 @@ public static class MauiProgram
 
         builder.Services.AddSingleton<Services.Security.IAppLockService, Services.Security.AppLockService>();
         builder.Services.AddSingleton<Services.LocalTransfer.LocalTransferActivity>();
+        builder.Services.AddSingleton<Services.DeviceSync.SyncWorkspace>();
         builder.Services.AddSingleton<Services.Storage.ISecureFileService, Services.Storage.SecureFileService>();
 
         builder.Services.AddTransient<Views.Security.AppLoginPage>();

@@ -7,6 +7,7 @@ using Xunit;
 
 namespace PasswordPhraseProducer.Updates.Tests;
 
+[Collection("Vault storage")]
 public class SyncStorageTests
 {
     [Fact]
