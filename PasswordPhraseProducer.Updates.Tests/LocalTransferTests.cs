@@ -327,6 +327,183 @@ public sealed class LocalTransferTests
         Assert.Throws<InvalidDataException>(() => newer.Reconstruct(altered, old, older, channel));
     }
 
+    [Theory]
+    [InlineData("before-save")]
+    [InlineData("one-save")]
+    [InlineData("both-saved")]
+    public async Task InterruptedDecisionsSurviveNewTlsSessionAndHostChange(string interruption)
+    {
+        var id = Guid.NewGuid();
+        var pc = new SessionFixture("PC", id);
+        var phone = new SessionFixture("Telefon", id);
+        if (interruption == "before-save") pc.FailBeforeSave = phone.FailBeforeSave = Task.CompletedTask;
+        if (interruption == "one-save") phone.FailBeforeSave = pc.Saved.Task;
+        if (interruption == "both-saved") phone.FailAfterSave = pc.Saved.Task;
+        var error = await Record.ExceptionAsync(() => SyncAsync(pc, phone));
+        Assert.NotNull(error);
+        Assert.Equal(0, pc.Completed);
+        Assert.Equal(0, phone.Completed);
+        Assert.NotNull(pc.Pending);
+        Assert.NotNull(phone.Pending);
+        Assert.Equal(pc.Pending.OperationId, phone.Pending.OperationId);
+        Assert.Equal(MergeChoice.Host, Assert.Single(pc.Pending.Decisions).Value);
+        Assert.Equal(MergeChoice.Peer, Assert.Single(phone.Pending.Decisions).Value);
+        var operation = pc.Pending.OperationId;
+        if (interruption == "one-save")
+        {
+            Assert.NotNull(pc.Pending.SavedFingerprint);
+            Assert.Null(phone.Pending.SavedFingerprint);
+        }
+
+        pc.FailBeforeSave = phone.FailBeforeSave = phone.FailAfterSave = null;
+        await SyncAsync(phone, pc);
+        Assert.True(phone.Resuming);
+        Assert.Equal(1, pc.Completed);
+        Assert.Equal(1, phone.Completed);
+        Assert.Null(pc.Pending);
+        Assert.Null(phone.Pending);
+        Assert.Equal(pc.State.Fingerprint(), phone.State.Fingerprint());
+        Assert.Equal(operation, Assert.Single(pc.State.History.Reports).Key);
+        Assert.Equal("PC", pc.State.Vaults.Single().Items[id].Password!.Label);
+        Assert.Single(pc.State.Vaults.Single().Trash);
+    }
+
+    [Fact]
+    public async Task DeniedPairingAndCanceledReviewCannotSaveOrCreateVaults()
+    {
+        var pc = new SessionFixture("PC", Guid.NewGuid());
+        var phone = new SessionFixture("Telefon", Guid.NewGuid()) { DenyPairing = true };
+        phone.State.Vaults.Clear();
+        Assert.NotNull(await Record.ExceptionAsync(() => SyncAsync(pc, phone)));
+        Assert.False(pc.Prepared);
+        Assert.False(phone.Prepared);
+        phone.DenyPairing = false;
+        pc.CancelReview = true;
+        Assert.NotNull(await Record.ExceptionAsync(() => SyncAsync(pc, phone)));
+        Assert.True(pc.Prepared);
+        Assert.True(phone.Prepared);
+        Assert.False(pc.Saved.Task.IsCompleted);
+        Assert.False(phone.Saved.Task.IsCompleted);
+        Assert.False(phone.Created);
+        Assert.Null(pc.Pending);
+        Assert.Null(phone.Pending);
+        pc.CancelReview = false;
+        await SyncAsync(pc, phone);
+        Assert.True(phone.Created);
+        Assert.Equal(pc.State.Fingerprint(), phone.State.Fingerprint());
+    }
+
+    private static async Task SyncAsync(SessionFixture first, SessionFixture second)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var host = LocalTransferProtocol.Host(LocalTransferAddresses.Find().First(),
+            AdaptiveDicewareTechnique.GenerateSessionPhrase(), limit.Token);
+        var accepting = host.AcceptAsync();
+        var peer = await LocalTransferProtocol.JoinAsync(host.Ticket, limit.Token);
+        var server = await accepting;
+        await Task.WhenAll(RunAsync(server, first), RunAsync(peer, second));
+
+        async Task RunAsync(DeviceChannel channel, SessionFixture fixture)
+        {
+            await using (channel) await new DeviceSession(fixture, fixture).RunAsync(channel, limit.Token);
+        }
+    }
+
+    private sealed class SessionFixture : ISyncWorkspace, IDeviceSessionView
+    {
+        private readonly byte[] _identity;
+        private readonly string _name;
+        internal TaskCompletionSource Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal DeviceSnapshot State { get; private set; } = new();
+        internal SyncResume? Pending { get; private set; }
+        internal Task? FailBeforeSave { get; set; }
+        internal Task? FailAfterSave { get; set; }
+        internal bool DenyPairing { get; set; }
+        internal bool CancelReview { get; set; }
+        internal bool Created { get; private set; }
+        internal bool Prepared { get; private set; }
+        internal bool Resuming { get; private set; }
+        internal int Completed { get; private set; }
+
+        internal SessionFixture(string name, Guid id)
+        {
+            _name = name;
+            using var identity = SyncIdentity.Create(name);
+            _identity = identity.Export();
+            var state = new VaultState { Kind = VaultKind.Password };
+            var now = DateTimeOffset.UtcNow;
+            state.Items.Add(id, new SyncItem
+            {
+                Id = id, Revision = Guid.NewGuid(), ModifiedAt = now, Origin = identity.Id,
+                Password = new PasswordVaultEntryDto { Id = id, Label = name, ModifiedAt = now }
+            });
+            State.Vaults.Add(state);
+        }
+
+        public Task<SyncIdentity> IdentityAsync(CancellationToken token) =>
+            Task.FromResult(SyncIdentity.Import(_name, _identity));
+        public Task<DeviceSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(SnapshotJson.Copy(State));
+        public Task<SyncResume?> ResumeAsync(Guid partner, CancellationToken token) => Task.FromResult(Pending);
+        public Task RememberAsync(Guid partner, SyncResume resume, CancellationToken token)
+        {
+            Pending = resume;
+            return Task.CompletedTask;
+        }
+
+        public async Task ApplyAsync(DeviceSnapshot original, SyncResult result, CancellationToken token,
+            Func<CancellationToken, Task>? createMissing = null)
+        {
+            Assert.Equal(original.Fingerprint(), State.Fingerprint());
+            if (FailBeforeSave != null)
+            {
+                await FailBeforeSave.WaitAsync(token);
+                throw new IOException("Interrupt before save");
+            }
+            if (createMissing != null) await createMissing(token);
+            State = SnapshotJson.Copy(result.Target);
+            Saved.TrySetResult();
+            if (FailAfterSave != null)
+            {
+                await FailAfterSave.WaitAsync(token);
+                throw new IOException("Interrupt before receipt");
+            }
+        }
+
+        public Task CompleteAsync(SyncResult result, CancellationToken token)
+        {
+            Assert.NotNull(Pending?.SavedFingerprint);
+            Completed++;
+            Pending = null;
+            State.History.Reports[result.OperationId].Completed = true;
+            return Task.CompletedTask;
+        }
+
+        public void Status(string message, bool waiting, bool saving) { }
+        public Task<bool> AllowAsync(string peer, string verification, CancellationToken token) =>
+            Task.FromResult(!DenyPairing);
+        public Task<LocalBackupContents> ConfiguredAsync(CancellationToken token) =>
+            Task.FromResult(new LocalBackupContents(State.Vaults.Count > 0, false, false));
+        public Task PrepareAsync(LocalBackupContents required, CancellationToken token)
+        {
+            Prepared = true;
+            return Task.CompletedTask;
+        }
+
+        public Task CreateMissingAsync(CancellationToken token)
+        {
+            if (State.Vaults.Count == 0) Created = true;
+            return Task.CompletedTask;
+        }
+
+        public Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,
+            string peer, bool resuming, CancellationToken token)
+        {
+            Resuming = resuming;
+            return Task.FromResult(CancelReview ? null :
+                preview.Conflicts.ToDictionary(c => c.Key, c => c.Decision ?? MergeChoice.Host));
+        }
+    }
+
     [Fact]
     public void MergePreservesExistingDataAndNewerDeletionMarkers()
     {

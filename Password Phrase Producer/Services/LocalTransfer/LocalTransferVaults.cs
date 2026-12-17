@@ -26,6 +26,11 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
     private readonly List<(Vault Vault, string Password)> _pending = [];
     private bool? _biometricsAvailable;
 
+    internal async Task<LocalBackupContents> ConfiguredAsync(CancellationToken token) =>
+        new(passwords.IsUnlocked || await passwords.HasMasterPasswordAsync(token),
+            data.IsUnlocked || await data.HasMasterPasswordAsync(token),
+            authenticator.IsUnlocked || await authenticator.HasPasswordAsync());
+
     internal async Task PrepareAsync(LocalBackupContents? incoming, ILocalTransferProgress progress,
         CancellationToken token)
     {
@@ -84,7 +89,7 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
             token.ThrowIfCancellationRequested();
             if (status.LockedUntil is { } until)
                 throw new InvalidOperationException($"{vault.Name} ist bis {until.ToLocalTime():g} gesperrt. " +
-                    "Danach kannst du den Transfer erneut starten.");
+                    "Danach kannst du den Abgleich erneut starten.");
 
             var allowBiometrics = hasBiometrics && status.CanUseBiometrics;
             var input = await progress.PromptAsync(false, allowBiometrics, error, token);
@@ -125,7 +130,7 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
         }
     }
 
-    // Only called after the user has confirmed the entire import.
+    // Called inside the local transaction after the agreed result has been checked.
     internal async Task CreateMissingAsync(CancellationToken token)
     {
         foreach (var (vault, password) in _pending)
