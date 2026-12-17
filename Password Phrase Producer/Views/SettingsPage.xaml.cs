@@ -13,8 +13,7 @@ using Password_Phrase_Producer.Views.Dialogs;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.LocalTransfer;
 using Password_Phrase_Producer.Services.Vault;
-using System.Security.Cryptography;
-using Password_Phrase_Producer.PasswordGenerationTechniques.DicewareTechnique;
+using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Views.Security;
 
 namespace Password_Phrase_Producer.Views;
@@ -25,6 +24,7 @@ public partial class SettingsPage : ContentPage
     private readonly IRecoveryQuestionsService _recoveryQuestions;
     private readonly IUnlockAttemptGate _attemptGate;
     private readonly IBiometricAuthenticationService _biometrics;
+    private readonly SyncWorkspace _workspace;
     private readonly LocalTransferActivity _localTransferActivity;
     private readonly IAppLockService _appLock;
     private readonly PasswordVaultService _passwordVault;
@@ -40,7 +40,8 @@ public partial class SettingsPage : ContentPage
     public SettingsPage(VaultSettingsViewModel viewModel, UpdateSettingsViewModel updates,
         IRecoveryQuestionsService recoveryQuestions, IUnlockAttemptGate attemptGate,
         LocalTransferActivity localTransferActivity, IAppLockService appLock, IBiometricAuthenticationService biometrics,
-        PasswordVaultService passwordVault, DataVaultService dataVault, TotpEncryptionService authenticator)
+        PasswordVaultService passwordVault, DataVaultService dataVault, TotpEncryptionService authenticator,
+        SyncWorkspace workspace)
     {
         InitializeComponent();
         BindingContext = _viewModel = viewModel;
@@ -48,6 +49,7 @@ public partial class SettingsPage : ContentPage
         _recoveryQuestions = recoveryQuestions;
         _attemptGate = attemptGate;
         _biometrics = biometrics;
+        _workspace = workspace;
         _localTransferActivity = localTransferActivity;
         _appLock = appLock;
         _passwordVault = passwordVault;
@@ -220,23 +222,6 @@ public partial class SettingsPage : ContentPage
                 $"Noch {status.PasswordAttemptsRemaining} Passwortversuche.", "OK");
     }
 
-    private async Task<bool?> AskMergeOrReplaceAsync()
-    {
-        var result = await DisplayActionSheet(
-            "Import-Modus wählen",
-            "Abbrechen",
-            null,
-            "Zusammenführen (Merge)",
-            "Ersetzen");
-
-        return result switch
-        {
-            "Zusammenführen (Merge)" => true,
-            "Ersetzen" => false,
-            _ => null
-        };
-    }
-
     protected override void OnAppearing()
     {
         base.OnAppearing();
@@ -301,10 +286,23 @@ public partial class SettingsPage : ContentPage
     private async void OnExportFullBackupClicked(object? sender, EventArgs e)
     {
         byte[]? encrypted = null;
-        await RunVaultActionAsync(async token =>
+        await WithVaultsAsync("Gesamtbackup erstellen", async (progress, vaults, token) =>
         {
-            encrypted = await ExportFullBackupAsync(token);
-        }, "Exportiere Daten …");
+            await vaults.PrepareAsync(null, progress, token);
+            var password = await DisplayPasswordPromptAsync("Gesamtbackup schützen",
+                "Wähle ein Passwort für die verschlüsselte Sicherung.", "Sichern", "Abbrechen", showStrengthMeter: true);
+            if (string.IsNullOrWhiteSpace(password)) return;
+            progress.ShowBusy("Verschlüssle die Tresore und den Verlauf …");
+            var snapshot = await _workspace.ReadAsync(token);
+            var configured = await vaults.ConfiguredAsync(token);
+            if (configured.PasswordVault != snapshot.Vaults.Any(v => v.Kind == VaultKind.Password) ||
+                configured.DataVault != snapshot.Vaults.Any(v => v.Kind == VaultKind.Data) ||
+                configured.Authenticator != snapshot.Vaults.Any(v => v.Kind == VaultKind.Authenticator))
+                throw new InvalidOperationException("Bitte alle eingerichteten Tresore entsperren.");
+            var bytes = await Task.Run(() => DeviceBackup.Export(snapshot, password), token);
+            token.ThrowIfCancellationRequested();
+            encrypted = bytes;
+        });
 
         // A system picker may put the app to sleep. Close all vaults before opening it.
         if (encrypted is null || !_appLock.IsUnlocked || Shell.Current?.CurrentPage != this) return;
@@ -360,386 +358,108 @@ public partial class SettingsPage : ContentPage
     {
         ShowSettingsCategory("data");
         var success = false;
-        await RunVaultActionAsync(async token =>
+        await WithVaultsAsync("Gesamtbackup importieren", async (progress, vaults, token) =>
         {
-            success = await ImportFullBackupAsync(file, token);
-        }, "Importiere Daten …");
+            var password = await DisplayPasswordPromptAsync("Gesamtbackup öffnen",
+                "Gib das Passwort der Sicherung ein.", "Öffnen", "Abbrechen");
+            if (string.IsNullOrWhiteSpace(password)) return;
+            progress.ShowBusy("Prüfe alle Bestandteile des Backups …");
+            await using var stream = await file.OpenReadAsync();
+            var incoming = await Task.Run(() => DeviceBackup.ReadAsync(stream, password,
+                () => MainThread.InvokeOnMainThreadAsync(async () =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var popup = new ConfirmationPopup("Älteres Gesamtbackup",
+                        "Bei dieser Version könnten einzelne Tresore unbemerkt entfernt worden sein. Importiere sie nur, wenn du der Herkunft und Vollständigkeit vertraust.",
+                        "Trotzdem prüfen", "Abbrechen");
+                    return await Navigation.ModalStack.Last().ShowPopupAsync(popup) is true;
+                }), token), token);
+            if (incoming == null) return;
 
+            var configured = await vaults.ConfiguredAsync(token);
+            bool Has(VaultKind kind) => incoming.Vaults.Any(v => v.Kind == kind);
+            await vaults.PrepareAsync(new LocalBackupContents(configured.PasswordVault || Has(VaultKind.Password),
+                configured.DataVault || Has(VaultKind.Data), configured.Authenticator || Has(VaultKind.Authenticator)), progress, token);
+            var local = await _workspace.ReadAsync(token);
+            var operation = Guid.NewGuid();
+            var time = DateTimeOffset.UtcNow;
+            Dictionary<string, MergeChoice> choices = [];
+            while (true)
+            {
+                progress.ShowBusy("Vergleiche die Sicherung mit diesem Gerät …");
+                var result = await Task.Run(() => DeviceBackup.Compare(local, incoming, operation, time, SyncIdentity.LocalId, choices), token);
+                var selection = await DeviceReviewPage.ReviewAsync(Navigation, result.Preview, "Dieses Gerät", "Backup", token);
+                if (selection == null) return;
+                choices = selection;
+                if (!result.Preview.Complete || result.Preview.Conflicts.Any(c =>
+                    !selection.TryGetValue(c.Key, out var choice) || choice != c.Decision)) continue;
+                progress.ShowBusy("Übernehme bestätigte Änderungen …", canCancel: false);
+                await _workspace.ApplyAsync(local, result, token, vaults.CreateMissingAsync);
+                success = true;
+                return;
+            }
+        });
         if (success && _appLock.IsUnlocked && Shell.Current?.CurrentPage == this)
-            await this.ShowPopupAsync(new SuccessPopup("Erfolg", "Das Gesamtbackup wurde erfolgreich importiert."));
+            await this.ShowPopupAsync(new SuccessPopup("Import abgeschlossen", "Die bestätigten Änderungen wurden übernommen."));
     }
 
-    private async Task ExportBackupAsync()
+    private sealed class ProgressPage(Action cancel) : ContentPage
     {
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib ein Passwort zum Verschlüsseln der Export-Datei ein:",
-            "Export",
-            "Abbrechen", showStrengthMeter: true);
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        var backupBytes = await _viewModel.ExportWithFilePasswordAsync(filePassword);
-        await using var stream = new MemoryStream(backupBytes);
-        var result = await FileSaver.Default.SaveAsync("vault-export.json.enc", stream, CancellationToken.None);
-        if (!result.IsSuccessful && result.Exception is not null)
-        {
-            throw new InvalidOperationException(result.Exception.Message, result.Exception);
-        }
+        protected override bool OnBackButtonPressed() { cancel(); return true; }
     }
 
-    private async Task ImportBackupAsync()
+    private async Task WithVaultsAsync(string title, Func<LocalTransferProgressView, LocalTransferVaults, CancellationToken, Task> action)
     {
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Export-Datei auswählen"
-        });
-
-        if (file is null)
-        {
-            return;
-        }
-
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib das Passwort der Export-Datei ein:",
-            "Import",
-            "Abbrechen");
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        await using var stream = await file.OpenReadAsync();
-        await _viewModel.ImportWithFilePasswordAsync(stream, filePassword);
-    }
-
-    private async Task ExportDataVaultBackupAsync()
-    {
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib ein Passwort zum Verschlüsseln der Export-Datei ein:",
-            "Export",
-            "Abbrechen", showStrengthMeter: true);
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        var backupBytes = await _viewModel.ExportDataVaultWithFilePasswordAsync(filePassword);
-        await using var stream = new MemoryStream(backupBytes);
-        var result = await FileSaver.Default.SaveAsync("data-vault-export.json.enc", stream, CancellationToken.None);
-        if (!result.IsSuccessful && result.Exception is not null)
-        {
-            throw new InvalidOperationException(result.Exception.Message, result.Exception);
-        }
-    }
-
-    private async Task ImportDataVaultBackupAsync()
-    {
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Export-Datei auswählen"
-        });
-
-        if (file is null)
-        {
-            return;
-        }
-
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib das Passwort der Export-Datei ein:",
-            "Import",
-            "Abbrechen");
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        await using var stream = await file.OpenReadAsync();
-        await _viewModel.ImportDataVaultWithFilePasswordAsync(stream, filePassword);
-    }
-
-    private async Task ExportEncryptedAsync()
-    {
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib ein Passwort zum Verschlüsseln der Export-Datei ein:",
-            "Export",
-            "Abbrechen", showStrengthMeter: true);
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        var bytes = await _viewModel.ExportWithFilePasswordAsync(filePassword);
-        await using var stream = new MemoryStream(bytes);
-        var result = await FileSaver.Default.SaveAsync("vault-export.json.enc", stream, CancellationToken.None);
-        if (!result.IsSuccessful && result.Exception is not null)
-        {
-            throw new InvalidOperationException(result.Exception.Message, result.Exception);
-        }
-    }
-
-    private async Task ImportEncryptedAsync()
-    {
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Export-Datei auswählen"
-        });
-
-        if (file is null)
-        {
-            return;
-        }
-
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib das Passwort der Export-Datei ein:",
-            "Import",
-            "Abbrechen");
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        await using var stream = await file.OpenReadAsync();
-        await _viewModel.ImportWithFilePasswordAsync(stream, filePassword);
-    }
-
-    private async Task ExportDataVaultEncryptedAsync()
-    {
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib ein Passwort zum Verschlüsseln der Export-Datei ein:",
-            "Export",
-            "Abbrechen", showStrengthMeter: true);
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        var bytes = await _viewModel.ExportDataVaultWithFilePasswordAsync(filePassword);
-        await using var stream = new MemoryStream(bytes);
-        var result = await FileSaver.Default.SaveAsync("data-vault-export.json.enc", stream, CancellationToken.None);
-        if (!result.IsSuccessful && result.Exception is not null)
-        {
-            throw new InvalidOperationException(result.Exception.Message, result.Exception);
-        }
-    }
-
-
-
-    private async Task<byte[]?> ExportFullBackupAsync(CancellationToken token)
-    {
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib ein Passwort zum Verschlüsseln des Gesamtbackups ein:",
-            "Export",
-            "Abbrechen", showStrengthMeter: true);
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return null;
-        }
-
-        return await Task.Run(() => _viewModel.CreateFullBackupAsync(filePassword, token), token);
-    }
-
-    private async Task<bool> ImportFullBackupAsync(FileResult file, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib das Passwort des Gesamtbackups ein:",
-            "Import",
-            "Abbrechen");
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return false;
-        }
-
-        await using var stream = await file.OpenReadAsync();
-        token.ThrowIfCancellationRequested();
-        return await _viewModel.RestoreFullBackupAsync(stream, filePassword,
-            () => MainThread.InvokeOnMainThreadAsync(() => DisplayAlert("Älteres Gesamtbackup",
-                "Dieses Backup schützt die Liste seiner Tresore nicht gegen nachträgliches Entfernen. Importiere es nur, wenn du seiner Herkunft und Vollständigkeit vertraust.",
-                "Trotzdem importieren", "Abbrechen")), token);
-    }
-
-    private async void OnLocalSendClicked(object? sender, EventArgs e) =>
-        await RunLocalTransferAsync(sending: true);
-
-    private async void OnLocalReceiveClicked(object? sender, EventArgs e) =>
-        await RunLocalTransferAsync(sending: false);
-
-    private async Task RunLocalTransferAsync(bool sending)
-    {
-        if (IsVaultActionBusy) return;
+        if (IsVaultActionBusy || !_appLock.IsUnlocked) return;
         _vaultActionBusy = true;
-        var activity = _localTransferActivity.Begin();
-        LocalTransferPage? page = null;
+        using var lifetime = new CancellationTokenSource();
+        _appLock.Locked += lifetime.Cancel;
+        var progress = new LocalTransferProgressView(lifetime.Cancel, title);
+        var page = new ProgressPage(lifetime.Cancel) { Content = progress, BackgroundColor = Color.FromArgb("#12171B") };
+        string? failure = null;
         try
         {
-            if (!_appLock.IsUnlocked) return;
-            page = sending ? new LocalSendPage(activity) : new LocalReceivePage(activity);
+            using var vaults = GetTransferVaults();
+            progress.ShowBusy("Bereite den Zugriff vor …");
             await Navigation.PushModalAsync(page);
-            page.Token.ThrowIfCancellationRequested();
-            if (page is LocalSendPage sender)
-                await SendLocalBackupAsync(sender);
-            else
-                await ReceiveLocalBackupAsync((LocalReceivePage)page);
+            await action(progress, vaults, lifetime.Token);
         }
-        catch (OperationCanceledException) when (activity.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            if (_appLock.IsUnlocked && !activity.IsCancellationRequested)
-            {
-                var message = ex is System.Net.Sockets.SocketException
-                    ? "Lokaler Port konnte nicht geöffnet werden. Firewall prüfen."
-                    : ex.Message;
-                var popup = new MessagePopup("Transfer nicht abgeschlossen", message, "Schließen");
-                if (page is null) await this.ShowPopupAsync(popup);
-                else await page.ShowTransferPopupAsync(popup, activity.Token);
-            }
-        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { failure = ex.Message; }
         finally
         {
-            try
-            {
-                if (page is not null && Navigation.ModalStack.LastOrDefault() == page)
-                    await Navigation.PopModalAsync();
-            }
-            finally
-            {
-                _localTransferActivity.End(activity);
-                _vaultActionBusy = false;
-            }
+            _appLock.Locked -= lifetime.Cancel;
+            _vaultActionBusy = false;
+            if (Navigation.ModalStack.LastOrDefault() == page) await Navigation.PopModalAsync();
         }
+        if (failure != null && _appLock.IsUnlocked) await this.ShowPopupAsync(new MessagePopup(title, failure));
+    }
+
+    private async void OnStartSyncClicked(object? sender, EventArgs e) => await OpenSyncAsync(true);
+    private async void OnJoinSyncClicked(object? sender, EventArgs e) => await OpenSyncAsync(false);
+
+    private async Task OpenSyncAsync(bool host)
+    {
+        if (IsVaultActionBusy || !_appLock.IsUnlocked) return;
+        _vaultActionBusy = true;
+        var vaults = GetTransferVaults();
+        try { await Navigation.PushModalAsync(new DeviceSyncPage(host, _workspace, _localTransferActivity, vaults)); }
+        catch (Exception ex)
+        {
+            vaults.Dispose();
+            if (_appLock.IsUnlocked) await this.ShowPopupAsync(new MessagePopup("Geräteabgleich", ex.Message));
+        }
+        finally { _vaultActionBusy = false; }
+    }
+
+    private async void OnHistoryClicked(object? sender, EventArgs e)
+    {
+        if (!IsVaultActionBusy && _appLock.IsUnlocked)
+            await Navigation.PushModalAsync(new SyncHistoryPage(_workspace, GetTransferVaults, _appLock));
     }
 
     private LocalTransferVaults GetTransferVaults() =>
         new(_passwordVault, _dataVault, _authenticator, _attemptGate, _biometrics);
-
-    private async Task SendLocalBackupAsync(LocalSendPage page)
-    {
-        var token = page.Token;
-        var addresses = await Task.Run(LocalTransferAddresses.Find, token);
-        if (addresses.Count == 0)
-            throw new InvalidOperationException("Keine private LAN-Adresse gefunden. Verbinde beide Geräte mit demselben Netzwerk.");
-        token.ThrowIfCancellationRequested();
-        var address = addresses[0];
-        if (addresses.Count > 1)
-        {
-            var options = addresses.Select(ip => new ActionSheetPopupOption(ip.ToString(), ip.ToString()));
-            var popup = new ActionSheetPopup("LAN-Adresse wählen", options, cancelText: "Abbrechen");
-            if (await page.ShowTransferPopupAsync(popup, token) is not string selection) return;
-            address = addresses.First(ip => ip.ToString() == selection);
-        }
-
-        byte[]? backup = null;
-        try
-        {
-            var phrase = AdaptiveDicewareTechnique.GenerateSessionPhrase();
-            using (var vaults = GetTransferVaults())
-            {
-                await vaults.PrepareAsync(null, page.Progress, token);
-                page.Progress.ShowBusy("Verschlüssele Gesamtbackup …");
-                backup = await Task.Run(() => _viewModel.CreateFullBackupAsync(phrase, token), token);
-            }
-            // The sender no longer needs unlocked stores while waiting for the other device.
-            token.ThrowIfCancellationRequested();
-            await page.SendAsync(address, phrase, backup);
-            token.ThrowIfCancellationRequested();
-            await page.ShowTransferPopupAsync(new SuccessPopup("Sicherung gesendet",
-                "Schließe den Import auf dem empfangenden Gerät ab.", "Fertig"), token);
-        }
-        finally
-        {
-            if (backup is not null) CryptographicOperations.ZeroMemory(backup);
-        }
-    }
-
-    private async Task ReceiveLocalBackupAsync(LocalReceivePage page)
-    {
-        var token = page.Token;
-        var received = await page.WaitForResultAsync();
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            page.Progress.ShowBusy("Prüfe empfangene Sicherung …");
-            var contents = await Task.Run(() => LocalBackupVerifier.Verify(received.Bytes, received.Phrase), token);
-            token.ThrowIfCancellationRequested();
-            var overview = new ConfirmationPopup("Sicherung empfangen",
-                $"{contents.Description}\n\nMit „Weiter“ bereitest du den Import vor. " +
-                "Du bestätigst die Zusammenführung im letzten Schritt.", "Weiter", "Abbrechen");
-            if (await page.ShowTransferPopupAsync(overview, token) is not true) return;
-
-            using var vaults = GetTransferVaults();
-            await vaults.PrepareAsync(contents, page.Progress, token);
-            page.Progress.ShowBusy("Warte auf Bestätigung …");
-            var merge = new ConfirmationPopup("Tresore zusammenführen?",
-                $"{contents.Description}\n\nMit „Importieren“ führst du die empfangenen Einträge " +
-                "mit deinen lokalen Daten zusammen.", "Importieren", "Abbrechen");
-            if (await page.ShowTransferPopupAsync(merge, token) is not true) return;
-
-            token.ThrowIfCancellationRequested();
-            page.BeginImport();
-            await Task.Run(async () =>
-            {
-                await vaults.CreateMissingAsync(token);
-                token.ThrowIfCancellationRequested();
-                using var stream = new MemoryStream(received.Bytes, writable: false);
-                if (!await _viewModel.RestoreFullBackupAsync(stream, received.Phrase, cancellationToken: token))
-                    throw new InvalidOperationException("Der Import wurde abgebrochen.");
-            }, token);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(received.Bytes);
-        }
-        token.ThrowIfCancellationRequested();
-        await page.ShowTransferPopupAsync(new SuccessPopup("Import abgeschlossen",
-            "Die Tresore wurden zusammengeführt.", "Fertig"), token);
-    }
-
-    private async Task ImportDataVaultEncryptedAsync()
-    {
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Export-Datei auswählen"
-        });
-
-        if (file is null)
-        {
-            return;
-        }
-
-        var filePassword = await DisplayPasswordPromptAsync(
-            "Export-Passwort",
-            "Gib das Passwort der Export-Datei ein:",
-            "Import",
-            "Abbrechen");
-
-        if (string.IsNullOrEmpty(filePassword))
-        {
-            return;
-        }
-
-        await using var stream = await file.OpenReadAsync();
-        await _viewModel.ImportDataVaultWithFilePasswordAsync(stream, filePassword);
-    }
 
     private async Task ExecuteSettingsActionAsync(Func<Task> action)
     {
@@ -828,6 +548,7 @@ public partial class SettingsPage : ContentPage
 
         await ExecuteSettingsActionAsync(async () =>
         {
+            await _workspace.ResetCheckpointAsync(VaultKind.Password);
             await _viewModel.ResetPasswordVaultAsync();
             var successPopup = new SuccessPopup("Erfolg", "Der Passwort-Tresor wurde erfolgreich zurückgesetzt.", "OK");
             await this.ShowPopupAsync(successPopup);
@@ -853,6 +574,7 @@ public partial class SettingsPage : ContentPage
 
         await ExecuteSettingsActionAsync(async () =>
         {
+            await _workspace.ResetCheckpointAsync(VaultKind.Data);
             await _viewModel.ResetDataVaultAsync();
             var successPopup = new SuccessPopup("Erfolg", "Der Datentresor wurde erfolgreich zurückgesetzt.", "OK");
             await this.ShowPopupAsync(successPopup);
@@ -878,6 +600,7 @@ public partial class SettingsPage : ContentPage
 
         await ExecuteSettingsActionAsync(async () =>
         {
+            await _workspace.ResetCheckpointAsync(VaultKind.Authenticator);
             await _viewModel.ResetAuthenticatorAsync();
             var successPopup = new SuccessPopup("Erfolg", "Der 2FA-Tresor wurde erfolgreich zurückgesetzt.", "OK");
             await this.ShowPopupAsync(successPopup);

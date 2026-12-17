@@ -555,17 +555,20 @@
                     StrokeThickness="1" Stroke="{StaticResource BorderDefaultBrush}">
                     <Border.StrokeShape><RoundRectangle CornerRadius="6" /></Border.StrokeShape>
                     <VerticalStackLayout Spacing="10">
-                        <Label Text="Lokaler Transfer" FontSize="16" FontAttributes="Bold" TextColor="White" />
-                        <Label Text="Übertrage deine Tresore verschlüsselt im selben Netzwerk. Entsperre sie einzeln mit Passwort oder eingerichteter Biometrie."
-                            FontSize="12" TextColor="{StaticResource TextTertiary}" />
+                        <Label Text="Geräte synchronisieren" FontSize="16" FontAttributes="Bold" TextColor="White" />
+                        <Label Text="Gleiche beide Geräte verschlüsselt im selben Netzwerk ab. Auf dem ersten Gerät startest du die Verbindung, auf dem zweiten trittst du bei. Beide bestätigen vor dem Speichern."
+                            FontSize="13" TextColor="{StaticResource TextTertiary}" />
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                            <Button Text="Senden" Clicked="OnLocalSendClicked"
+                            <Button Text="Verbindung erstellen" LineBreakMode="WordWrap" Clicked="OnStartSyncClicked"
                                 BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"
                                 CornerRadius="4" Padding="10,8" />
-                            <Button Grid.Column="1" Text="Empfangen" Clicked="OnLocalReceiveClicked"
+                            <Button Grid.Column="1" Text="Verbindung beitreten" LineBreakMode="WordWrap" Clicked="OnJoinSyncClicked"
                                 BackgroundColor="{StaticResource BackgroundInput}" TextColor="White"
                                 CornerRadius="4" Padding="10,8" />
                         </Grid>
+                        <Button Text="Geräte &amp; Verlauf" Clicked="OnHistoryClicked"
+                            BackgroundColor="{StaticResource BackgroundInput}" TextColor="White"
+                            CornerRadius="4" Padding="10,8" />
                     </VerticalStackLayout>
                 </Border>
                 <Border
@@ -582,7 +585,7 @@
                             FontAttributes="Bold"
                             TextColor="White" />
                         <Label
-                            Text="Export und Import aller Tresore. Dafür müssen sie entsperrt sein."
+                            Text="Ein verschlüsseltes Gesamtbackup enthält alle eingerichteten Tresore, ihre Papierkörbe und den gemeinsamen Verlauf. Beim Import prüfst du die Änderungen vor dem Speichern."
                             FontSize="12"
                             TextColor="{StaticResource TextTertiary}" />
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
