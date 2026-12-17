@@ -171,11 +171,12 @@ public partial class VaultTrashDialog : ContentView
             _preview = info;
             Explanation.Text = info.LegacyPassword
                 ? "Nur das frühere Passwort ist überliefert. Die übrigen Eintragsdaten bleiben erhalten."
-                : "Die vollständige frühere Fassung ersetzt den aktuellen Stand.";
+                : info.WasDeleted ? "Der gelöschte Eintrag wird wieder in den Tresor aufgenommen."
+                    : "Die vollständige frühere Fassung ersetzt den aktuellen Stand.";
             if (info.Unlinked) Explanation.Text += "\nDas frühere 2FA-Konto ist nicht verfügbar. Die Verknüpfung entfällt.";
             if (info.DiscardsDraft) Explanation.Text += "\nDas vorgemerkte Passwort wird endgültig verworfen.";
             Changes.Text = info.Differences.Length == 0 ? "Diese Fassung ist bereits aktiv."
-                : "Geänderte Felder\n" + string.Join(" · ", info.Differences);
+                : (info.WasDeleted ? "Enthaltene Felder\n" : "Geänderte Felder\n") + string.Join(" · ", info.Differences);
             TargetPanel.IsVisible = info.AutofillTargets.Length > 0;
             TargetList.Text = "Für Autofill erneut freigeben\n" + string.Join("\n", info.AutofillTargets);
             CodePanel.IsVisible = info.ReplacedCodes;

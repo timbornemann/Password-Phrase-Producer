@@ -5,7 +5,7 @@ using Password_Phrase_Producer.Services.Vault;
 namespace Password_Phrase_Producer.Services.DeviceSync;
 
 public sealed record RestoreInfo(string Fingerprint, string[] Differences, string[] AutofillTargets,
-    bool ReplacedCodes, bool Unlinked, bool LegacyPassword, bool DiscardsDraft);
+    bool ReplacedCodes, bool Unlinked, bool LegacyPassword, bool DiscardsDraft, bool WasDeleted);
 
 public sealed partial class SyncWorkspace
 {
@@ -146,7 +146,11 @@ public sealed partial class VaultState
             AutofillAssignments.SaveEdit(model, active?.ToModel());
             item.Password = PasswordVaultEntryDto.FromModel(model);
         }
-        var differences = MergeFields.Changed(current, item).Select(group => group switch
+        // A tombstone contains no fields. Show the data actually returning, so empty lists
+        // and nonexistent drafts don't look like additional changes awaiting consent.
+        var comparison = current.IsDeleted && item.Password != null
+            ? new SyncItem { Password = new PasswordVaultEntryDto() } : current;
+        var differences = MergeFields.Changed(comparison, item).Select(group => group switch
         {
             MergeFields.Login => "Anmeldedaten oder 2FA-Verknüpfung", MergeFields.Category => "Kategorie",
             MergeFields.Label => "Bezeichnung", MergeFields.Text => "Inhalt", MergeFields.Draft => "Passwortentwurf",
@@ -155,6 +159,7 @@ public sealed partial class VaultState
         }).Distinct().ToArray();
         Record(item, now, ArchiveReason.Restored);
         Validate();
-        return new(consent, differences, targets.ToArray(), replaced, unlinked, legacy, current.DraftId.HasValue);
+        if (current.IsDeleted && differences.Length == 0) differences = ["Eintrag"];
+        return new(consent, differences, targets.ToArray(), replaced, unlinked, legacy, current.DraftId.HasValue, current.IsDeleted);
     }
 }

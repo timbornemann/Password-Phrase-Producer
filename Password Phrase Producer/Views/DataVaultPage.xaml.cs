@@ -227,7 +227,8 @@ public partial class DataVaultPage : ContentPage
         try
         {
             var popup = new ConfirmationPopup("Eintrag löschen",
-                $"Soll der Eintrag '{entry.Label}' gelöscht werden?", "Löschen", "Abbrechen", true);
+                $"„{entry.Label}“ in den Papierkorb verschieben? Du kannst den Eintrag sieben Tage lang wiederherstellen.",
+                "Verschieben", "Abbrechen", true);
             if (await ShowModalAsync(() => this.ShowPopupAsync(popup)) is not true ||
                 appearance != _appearance || !_viewModel.HasActiveSession)
                 return;

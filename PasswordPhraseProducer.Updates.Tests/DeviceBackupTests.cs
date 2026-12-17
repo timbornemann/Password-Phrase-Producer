@@ -145,6 +145,21 @@ public sealed class DeviceBackupTests
     }
 
     [Fact]
+    public void RestorePreviewOfDeletedLoginOnlyListsActualFields()
+    {
+        var entry = new PasswordVaultEntryDto { Id = Guid.NewGuid(), Label = "Example", Password = "test" };
+        var state = VaultState.FromPasswords(VaultKind.Password, [entry]);
+        entry.IsDeleted = true;
+        state.UpdatePasswords([entry]);
+        var preview = state.PrepareRestore(state.Trash.Keys.Single(), null, DateTimeOffset.UtcNow);
+        Assert.True(preview.WasDeleted);
+        Assert.Equal(2, preview.Differences.Length);
+        Assert.DoesNotContain("Passwortentwurf", preview.Differences);
+        Assert.DoesNotContain("Backup-Codes", preview.Differences);
+        Assert.Empty(preview.AutofillTargets);
+    }
+
+    [Fact]
     public void PurgeCannotBeReversedByAnOldBackup()
     {
         var p = new PasswordVaultEntryDto { Id = Guid.NewGuid(), Password = "earlier value" };

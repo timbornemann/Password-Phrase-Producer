@@ -373,7 +373,9 @@ public partial class VaultPage : ContentPage
         try
         {
             var popup = new ConfirmationPopup("Eintrag löschen",
-                $"Soll der Eintrag '{entry.Label}' gelöscht werden?", "Löschen", "Abbrechen", true);
+                $"„{entry.Label}“ in den Papierkorb verschieben? Du kannst den Eintrag sieben Tage lang wiederherstellen." +
+                (string.IsNullOrEmpty(entry.PendingPassword) ? "" : " Das vorgemerkte Passwort wird sofort endgültig verworfen."),
+                "Verschieben", "Abbrechen", true);
             if (await ShowModalAsync(() => this.ShowPopupAsync(popup)) is not true ||
                 appearance != _appearance || !_viewModel.HasActiveSession)
                 return;

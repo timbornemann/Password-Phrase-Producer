@@ -284,8 +284,8 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
 
         var popup = new ConfirmationPopup(
             "Eintrag löschen",
-            $"Möchtest du '{item.Issuer} ({item.AccountName})' wirklich löschen?",
-            "Löschen",
+            $"„{item.Issuer} ({item.AccountName})“ in den Papierkorb verschieben? Du kannst den Eintrag sieben Tage lang wiederherstellen. Verknüpfungen zu Passwörtern werden entfernt.",
+            "Verschieben",
             "Abbrechen",
             confirmIsDestructive: true);
 
