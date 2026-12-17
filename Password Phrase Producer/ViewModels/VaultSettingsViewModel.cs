@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -768,18 +767,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }).ConfigureAwait(false);
     }
 
-    public Task<byte[]> ExportWithFilePasswordAsync(string filePassword, CancellationToken cancellationToken = default)
-        => _vaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken);
-
-    public Task ImportWithFilePasswordAsync(Stream stream, string filePassword, CancellationToken cancellationToken = default)
-        => _vaultService.ImportWithFilePasswordAsync(stream, filePassword, cancellationToken);
-
-    public Task<byte[]> ExportDataVaultWithFilePasswordAsync(string filePassword, CancellationToken cancellationToken = default)
-        => _dataVaultService.ExportWithFilePasswordAsync(filePassword, cancellationToken);
-
-    public Task ImportDataVaultWithFilePasswordAsync(Stream stream, string filePassword, CancellationToken cancellationToken = default)
-        => _dataVaultService.ImportWithFilePasswordAsync(stream, filePassword, cancellationToken);
-
     public async Task<bool> UnlockVaultAsync(string password, CancellationToken cancellationToken = default)
     {
         if (_vaultService.IsUnlocked)
@@ -841,15 +828,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     }
 
 
-
-    public Task RestoreBackupWithMergeAsync(Stream backupStream, CancellationToken cancellationToken = default)
-        => _vaultService.RestoreBackupWithMergeAsync(backupStream, cancellationToken);
-
-    public Task RestoreDataVaultBackupWithMergeAsync(Stream backupStream, CancellationToken cancellationToken = default)
-        => _dataVaultService.RestoreBackupWithMergeAsync(backupStream, cancellationToken);
-
-    public Task RestoreAuthenticatorBackupWithMergeAsync(Stream backupStream, CancellationToken cancellationToken = default)
-        => _totpService.RestoreBackupWithMergeAsync(backupStream, cancellationToken);
 
     private async Task ChangeMasterPasswordAsync()
     {

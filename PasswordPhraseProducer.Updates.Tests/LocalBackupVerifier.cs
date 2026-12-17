@@ -5,16 +5,7 @@ using Password_Phrase_Producer.Services.Storage;
 
 namespace Password_Phrase_Producer.Services.LocalTransfer;
 
-internal sealed record LocalBackupContents(bool PasswordVault, bool DataVault, bool Authenticator)
-{
-    internal string Description => string.Join(", ", new[]
-    {
-        PasswordVault ? "Passwort-Tresor" : null,
-        DataVault ? "Datentresor" : null,
-        Authenticator ? "Authenticator" : null
-    }.Where(value => value is not null));
-}
-
+// Reference reader for the retired one-way transport. Only the compatibility tests use this format.
 internal static class LocalBackupVerifier
 {
     private static readonly JsonSerializerOptions Options = new()

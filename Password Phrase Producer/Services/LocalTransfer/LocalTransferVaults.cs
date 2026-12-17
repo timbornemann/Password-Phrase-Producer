@@ -3,6 +3,8 @@ using Password_Phrase_Producer.Services.Vault;
 
 namespace Password_Phrase_Producer.Services.LocalTransfer;
 
+internal sealed record LocalBackupContents(bool PasswordVault, bool DataVault, bool Authenticator);
+
 internal sealed record LocalTransferInput(string? Password, bool UseBiometrics = false);
 
 internal interface ILocalTransferProgress

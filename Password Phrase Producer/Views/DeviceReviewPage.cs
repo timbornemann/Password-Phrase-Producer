@@ -145,7 +145,8 @@ internal sealed class DeviceReviewView : ContentView
 
     private static Label Counts(string device, MergeCount counts) =>
         Caption($"{device}\n{counts.Added} neu · {counts.Updated} geändert · {counts.Deleted} gelöscht\n" +
-            $"{counts.Trash} Änderungen im Papierkorb · {counts.Conflicts} Konflikte");
+            $"{counts.Trash} {(counts.Trash == 1 ? "Änderung" : "Änderungen")} im Papierkorb · " +
+            $"{counts.Conflicts} {(counts.Conflicts == 1 ? "Konflikt" : "Konflikte")}");
 
     private static string Kind(VaultKind kind) => kind switch
     {
@@ -211,7 +212,7 @@ internal sealed class DeviceReviewView : ContentView
         return body;
 
         static string Details(string device, DateTimeOffset date, string label) =>
-            $"{device} · {(date == default ? "Datum unbekannt" : date.ToLocalTime().ToString("g"))}\n" +
+            $"{device} · {(date == default ? "Datum unbekannt" : date.ToLocalTime().ToString("dd.MM.yyyy HH:mm"))}\n" +
             (string.IsNullOrWhiteSpace(label) ? "Ohne Bezeichnung" : label);
 
         void Add(MergeChoice choice, string text)

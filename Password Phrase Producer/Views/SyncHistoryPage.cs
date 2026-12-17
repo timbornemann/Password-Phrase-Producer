@@ -96,7 +96,7 @@ internal sealed class SyncHistoryPage : ContentPage
         {
             var status = pending.SavedFingerprint == null ? "Auswahl gespeichert" : "Lokal gespeichert, Bestätigung ausstehend";
             stack.Add(Card(Caption("Unterbrochen · " + Short(partner), 16, true),
-                Caption($"{pending.Started.ToLocalTime():g} · {status}"),
+                Caption($"{pending.Started.ToLocalTime():dd.MM.yyyy HH:mm} · {status}"),
                 Caption("Verbinde diese Geräte erneut. Die App prüft die gespeicherten Entscheidungen.")));
         }
         if (info.Local.Confirmed.Count == 0)
@@ -110,7 +110,7 @@ internal sealed class SyncHistoryPage : ContentPage
             {
                 var body = new VerticalStackLayout { Spacing = 6 };
                 body.Add(Caption($"{direct.Name} · {Short(id)}", 17, true));
-                body.Add(Caption($"Zuletzt bestätigt am {direct.At.ToLocalTime():g} · {Short(direct.OperationId)}"));
+                body.Add(Caption($"Zuletzt bestätigt am {direct.At.ToLocalTime():dd.MM.yyyy HH:mm} · {Short(direct.OperationId)}"));
                 if (info.Changes.TryGetValue(id, out var changes))
                     AddCounts(body, changes, false);
                 else body.Add(Caption("Zum Berechnen die Tresore freigeben."));
@@ -139,8 +139,8 @@ internal sealed class SyncHistoryPage : ContentPage
                     detail.Add(Caption($"Auf {r.PeerName} · {Short(r.PeerDevice)}", 15, true));
                     AddCounts(detail, r.Peer, true);
                     detail.Add(ActionButton("Bericht löschen", () => _ = RunAsync(() => RemoveAsync([r]))));
-                    stack.Add(Card(Caption($"{r.HostName} ↔ {r.PeerName}", 17, true),
-                        Caption($"{r.Started.ToLocalTime():g} · {status}"),
+                    stack.Add(Card(Caption($"{r.HostName} · {Short(r.HostDevice)} ↔ {r.PeerName} · {Short(r.PeerDevice)}", 17, true),
+                        Caption($"{r.Started.ToLocalTime():dd.MM.yyyy HH:mm} · {status}"),
                         Caption($"{(own ? "Dieses Gerät beteiligt" : "Von einem anderen Gerät")} · {Short(r.OperationId)}"),
                         ActionButton("Änderungen je Tresor", () => detail.IsVisible = !detail.IsVisible), detail));
                 }
@@ -170,11 +170,12 @@ internal sealed class SyncHistoryPage : ContentPage
         {
             var name = kind switch { VaultKind.Password => "Passwörter", VaultKind.Data => "Daten", _ => "Authenticator" };
             stack.Add(Caption($"{name} · {c.Added} neu, {c.Updated} geändert, {c.Deleted} gelöscht" +
-                (history ? $"\n{c.Trash} Papierkorbänderungen · {c.Conflicts} Konflikte" : "")));
+                (history ? $"\n{c.Trash} {(c.Trash == 1 ? "Papierkorbänderung" : "Papierkorbänderungen")} · " +
+                    $"{c.Conflicts} {(c.Conflicts == 1 ? "Konflikt" : "Konflikte")}" : "")));
         }
     }
 
-    private static string Short(Guid id) => id.ToString("N")[..8];
+    private static string Short(Guid id) => id.ToString("N")[..6].ToUpperInvariant();
     private static Border Card(params View[] children)
     {
         var body = new VerticalStackLayout { Spacing = 8 };
