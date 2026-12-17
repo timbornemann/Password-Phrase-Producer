@@ -3,7 +3,6 @@ using CommunityToolkit.Maui;
 using Microsoft.Extensions.Logging;
 using Microsoft.Maui.Handlers;
 using Password_Phrase_Producer.Services.Security;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Password_Phrase_Producer.ViewModels;
 using Password_Phrase_Producer.Views;
@@ -116,22 +115,16 @@ public static class MauiProgram
         builder.Services.AddSingleton<Services.Security.IAppLockService, Services.Security.AppLockService>();
         builder.Services.AddSingleton<Services.LocalTransfer.LocalTransferActivity>();
         builder.Services.AddSingleton<Services.Storage.ISecureFileService, Services.Storage.SecureFileService>();
-        builder.Services.AddSingleton<ISynchronizationService, SynchronizationService>();
 
         builder.Services.AddTransient<Views.Security.AppLoginPage>();
         builder.Services.AddTransient<Views.Security.SetupAppPasswordPage>();
 
-#if WINDOWS
-        builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Windows.Services.WindowsSyncFileService>();
-#elif ANDROID
+#if ANDROID
         if (OperatingSystem.IsAndroidVersionAtLeast(36))
         {
             builder.Services.AddSingleton<AutofillAccessService>();
             builder.Services.AddSingleton<Platforms.Android.Autofill.AutofillSession>();
         }
-        builder.Services.AddSingleton<Password_Phrase_Producer.Services.Storage.ISyncFileService, Password_Phrase_Producer.Platforms.Android.Services.AndroidSyncFileService>();
-#else
-        builder.Services.AddSingleton<Services.Storage.ISyncFileService, Services.Storage.UnsupportedSyncFileService>();
 #endif
 
         return builder.Build();

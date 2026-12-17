@@ -2,7 +2,6 @@ using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.LocalTransfer;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
@@ -16,8 +15,6 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
     private readonly TransferBiometrics _biometrics = new();
     private readonly UnlockAttemptGate _attempts = new(new SecureUnlockAttemptStore());
     private readonly AppLockService _app;
-    private readonly MemorySyncFiles _syncFiles = new();
-    private readonly SynchronizationService _sync;
     private readonly PasswordVaultService _passwords;
     private readonly DataVaultService _data;
     private readonly TotpEncryptionService _authenticator;
@@ -30,9 +27,8 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
         _app = new AppLockService(_biometrics);
         var files = new SecureFileService(_app);
         var merge = new VaultMergeService();
-        _sync = new SynchronizationService(_app, merge, _syncFiles);
-        _passwords = new PasswordVaultService(_biometrics, files, merge, _sync, _attempts);
-        _data = new DataVaultService(_biometrics, files, merge, _sync, _attempts);
+        _passwords = new PasswordVaultService(_biometrics, files, merge, _attempts);
+        _data = new DataVaultService(_biometrics, files, merge, _attempts);
         _authenticator = new TotpEncryptionService(files, _biometrics, _attempts);
     }
 
@@ -54,7 +50,7 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
     private LocalTransferVaults OpenSession() => new(_passwords, _data, _authenticator, _attempts, _biometrics);
 
     [Fact]
-    public async Task BiometricTransferUnlockChecksTheLocalKeysWithoutContactingConfiguredSync()
+    public async Task BiometricTransferUnlockChecksTheLocalKeys()
     {
         await _passwords.SetMasterPasswordAsync("password master", true);
         await _data.SetMasterPasswordAsync("data master", true);
@@ -62,28 +58,17 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
         await _data.AddOrUpdateEntryAsync(new PasswordVaultEntry { FreeText = "local text" });
         _passwords.Lock();
         _data.Lock();
-        await _sync.ConfigureAsync("shared", "file password");
-        var accesses = _syncFiles.Accesses;
 
-        Assert.True(await _passwords.TryUnlockWithStoredKeyWithoutSyncAsync());
-        Assert.True(await _data.TryUnlockWithStoredKeyWithoutSyncAsync());
+        Assert.True(await _passwords.TryUnlockWithStoredKeyAsync());
+        Assert.True(await _data.TryUnlockWithStoredKeyAsync());
         Assert.Equal("local password", Assert.Single(await _passwords.GetEntriesAsync()).Password);
         Assert.Equal("local text", Assert.Single(await _data.GetEntriesAsync()).FreeText);
-        Assert.Equal(accesses, _syncFiles.Accesses);
-
-        _passwords.Lock();
-        _data.Lock();
-        Assert.True(await _passwords.TryUnlockWithStoredKeyAsync());
-        Assert.True(_syncFiles.Accesses > accesses);
-        accesses = _syncFiles.Accesses;
-        Assert.True(await _data.TryUnlockWithStoredKeyAsync());
-        Assert.True(_syncFiles.Accesses > accesses);
 
         _passwords.Lock();
         _data.Lock();
         _biometrics.Corrupt = true;
-        Assert.False(await _passwords.TryUnlockWithStoredKeyWithoutSyncAsync());
-        Assert.False(await _data.TryUnlockWithStoredKeyWithoutSyncAsync());
+        Assert.False(await _passwords.TryUnlockWithStoredKeyAsync());
+        Assert.False(await _data.TryUnlockWithStoredKeyAsync());
         Assert.False(_passwords.IsUnlocked);
         Assert.False(_data.IsUnlocked);
         Assert.False(await _passwords.HasBiometricKeyAsync());
@@ -99,18 +84,18 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
         _data.Lock();
 
         var cancelled = new CancellationToken(canceled: true);
-        Assert.False(await _passwords.TryUnlockWithStoredKeyWithoutSyncAsync(cancelled));
-        Assert.False(await _data.TryUnlockWithStoredKeyWithoutSyncAsync(cancelled));
+        Assert.False(await _passwords.TryUnlockWithStoredKeyAsync(cancelled));
+        Assert.False(await _data.TryUnlockWithStoredKeyAsync(cancelled));
         Assert.Equal(0, _biometrics.Prompts);
 
         _biometrics.Reject = true;
         Assert.False(await _passwords.TryUnlockWithStoredKeyAsync());
-        Assert.False(await _passwords.TryUnlockWithStoredKeyWithoutSyncAsync());
-        Assert.False(await _data.TryUnlockWithStoredKeyWithoutSyncAsync());
+        Assert.False(await _passwords.TryUnlockWithStoredKeyAsync());
+        Assert.False(await _data.TryUnlockWithStoredKeyAsync());
         Assert.False(await _data.TryUnlockWithStoredKeyAsync());
         _biometrics.Reject = false;
-        Assert.False(await _passwords.TryUnlockWithStoredKeyWithoutSyncAsync());
-        Assert.False(await _data.TryUnlockWithStoredKeyWithoutSyncAsync());
+        Assert.False(await _passwords.TryUnlockWithStoredKeyAsync());
+        Assert.False(await _data.TryUnlockWithStoredKeyAsync());
         Assert.Equal(4, _biometrics.Prompts);
         foreach (var access in new[] { ProtectedAccess.PasswordVault, ProtectedAccess.DataVault })
         {
@@ -118,8 +103,8 @@ public sealed class LocalTransferVaultsTests : IAsyncLifetime
             Assert.Equal(2, status.PasswordAttemptsRemaining);
             Assert.False(status.CanUseBiometrics);
         }
-        Assert.True(await _passwords.UnlockWithoutSyncAsync("password master"));
-        Assert.True(await _data.UnlockWithoutSyncAsync("data master"));
+        Assert.True(await _passwords.UnlockAsync("password master"));
+        Assert.True(await _data.UnlockAsync("data master"));
     }
 
     [Fact]

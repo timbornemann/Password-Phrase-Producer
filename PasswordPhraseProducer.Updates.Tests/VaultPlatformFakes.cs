@@ -1,4 +1,4 @@
-// OS/UI boundaries for exercising the production vault and synchronization services without MAUI.
+// OS/UI boundaries for exercising the production vault services without MAUI.
 namespace Microsoft.Maui.Storage { }
 
 namespace Microsoft.Maui.ApplicationModel
@@ -78,29 +78,6 @@ namespace PasswordPhraseProducer.Updates.Tests
             if (Corrupt) result[0] ^= 1;
             return Task.FromResult(result);
         }
-    }
-
-    internal sealed class MemorySyncFiles : ISyncFileService
-    {
-        private byte[]? _bytes;
-        public int Accesses { get; private set; }
-        public Action? BeforeWrite { get; set; }
-        public Task<string?> PickAndPersistFileAsync() => Task.FromResult<string?>("shared");
-        public Task<string?> CreateAndPersistFileAsync(string defaultName) => Task.FromResult<string?>("shared");
-        public Task<Stream> OpenReadAsync(string path)
-        {
-            Accesses++;
-            return Task.FromResult<Stream>(new MemoryStream(_bytes ?? throw new IOException("offline")));
-        }
-        public Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
-        {
-            Accesses++;
-            BeforeWrite?.Invoke();
-            _bytes = contents.ToArray();
-            return Task.CompletedTask;
-        }
-        public Task<bool> ExistsAsync(string path) { Accesses++; return Task.FromResult(_bytes is not null); }
-        public string GetDisplayName(string path) => path;
     }
 
     internal static class FileSystem

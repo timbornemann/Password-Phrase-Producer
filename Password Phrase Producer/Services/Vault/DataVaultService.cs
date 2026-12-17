@@ -49,7 +49,6 @@ public class DataVaultService
     private readonly IUnlockAttemptGate _attemptGate;
     private readonly ISecureFileService _secureFileService;
     private readonly VaultMergeService _vaultMergeService;
-    private readonly Services.Synchronization.ISynchronizationService _syncService;
     private readonly string _vaultFilePath;
     private readonly object _keyStateLock = new();
     private long _lockGeneration;
@@ -60,13 +59,11 @@ public class DataVaultService
         IBiometricAuthenticationService biometricService,
         ISecureFileService secureFileService,
         VaultMergeService vaultMergeService,
-        Services.Synchronization.ISynchronizationService syncService,
         IUnlockAttemptGate? attemptGate = null)
     {
         _biometricService = biometricService;
         _secureFileService = secureFileService;
         _vaultMergeService = vaultMergeService;
-        _syncService = syncService;
         _attemptGate = attemptGate ?? new UnlockAttemptGate(new SecureUnlockAttemptStore());
         _attemptGate.LockedOut += access => { if (access == ProtectedAccess.DataVault) Lock(); };
         _vaultFilePath = Path.Combine(FileSystem.AppDataDirectory, VaultFileName);
@@ -153,15 +150,9 @@ public class DataVaultService
         }
     }
 
-    public Task<bool> UnlockAsync(string password, CancellationToken cancellationToken = default)
-        => RunPasswordUnlockAsync(password, syncAfterUnlock: true, cancellationToken);
-
-    public Task<bool> UnlockWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
-        => RunPasswordUnlockAsync(password, syncAfterUnlock: false, cancellationToken);
-
     private long LockGeneration { get { lock (_keyStateLock) return _lockGeneration; } }
 
-    private async Task<bool> RunPasswordUnlockAsync(string password, bool syncAfterUnlock, CancellationToken cancellationToken)
+    public async Task<bool> UnlockAsync(string password, CancellationToken cancellationToken = default)
     {
         var generation = LockGeneration;
         cancellationToken.ThrowIfCancellationRequested();
@@ -173,7 +164,7 @@ public class DataVaultService
                 // Checks can wait behind earlier attempts. Cancel inside the gate to refund the reservation.
                 cancellationToken.ThrowIfCancellationRequested();
                 if (generation != LockGeneration) throw new OperationCanceledException();
-                var valid = await UnlockInternalAsync(password, syncAfterUnlock, generation, cancellationToken).ConfigureAwait(false);
+                var valid = await UnlockInternalAsync(password, generation, cancellationToken).ConfigureAwait(false);
                 if (generation != LockGeneration) throw new OperationCanceledException();
                 if (!valid) cancellationToken.ThrowIfCancellationRequested();
                 return valid;
@@ -191,7 +182,7 @@ public class DataVaultService
         }
     }
 
-    private async Task<bool> UnlockInternalAsync(string password, bool syncAfterUnlock, long generation,
+    private async Task<bool> UnlockInternalAsync(string password, long generation,
         CancellationToken cancellationToken)
     {
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
@@ -268,35 +259,6 @@ public class DataVaultService
                 key = null;
                 acceptedKey = true;
                 _activePasswordMetadata = selectedMetadata;
-            }
-
-            if (syncAfterUnlock && await _syncService.IsConfiguredAsync().ConfigureAwait(false))
-            {
-                await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                    var isReadOnlySync = await IsReadOnlySyncAsync().ConfigureAwait(false);
-                    if (isReadOnlySync)
-                    {
-                        await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    Preferences.Set("DataVaultLastSync", DateTime.Now);
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Sync fail ignored
-                }
-                finally
-                {
-                    _syncLock.Release();
-                }
-                MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -381,21 +343,15 @@ public class DataVaultService
         }
     }
 
-    public Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default) =>
-        TryUnlockWithStoredKeyAsync(syncAfterUnlock: true, cancellationToken);
-
-    public Task<bool> TryUnlockWithStoredKeyWithoutSyncAsync(CancellationToken cancellationToken = default) =>
-        TryUnlockWithStoredKeyAsync(syncAfterUnlock: false, cancellationToken);
-
-    private Task<bool> TryUnlockWithStoredKeyAsync(bool syncAfterUnlock, CancellationToken cancellationToken)
+    public Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default)
     {
         long generation;
         lock (_keyStateLock) generation = _lockGeneration;
         return _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
-            () => TryUnlockWithStoredKeyCoreAsync(generation, syncAfterUnlock, cancellationToken));
+            () => TryUnlockWithStoredKeyCoreAsync(generation, cancellationToken));
     }
 
-    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, bool syncAfterUnlock, CancellationToken cancellationToken)
+    private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, CancellationToken cancellationToken)
     {
         lock (_keyStateLock)
             if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
@@ -461,35 +417,6 @@ public class DataVaultService
                     _activePasswordMetadata = metadata;
                 }
 
-                if (syncAfterUnlock && await _syncService.IsConfiguredAsync().ConfigureAwait(false))
-                {
-                    await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    try
-                    {
-                        var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                        var isReadOnlySync = await IsReadOnlySyncAsync().ConfigureAwait(false);
-                        if (isReadOnlySync)
-                        {
-                            await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                        }
-                        Preferences.Set("DataVaultLastSync", DateTime.Now);
-                        await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        // Sync fail ignored
-                    }
-                    finally
-                    {
-                        _syncLock.Release();
-                    }
-                    MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
-                }
-            }
             catch (UnauthorizedAccessException)
             {
                 if (acceptedKey) Lock();
@@ -506,46 +433,6 @@ public class DataVaultService
             }
 
             return true;
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
-    }
-
-    public async Task LoadFromSyncAsync(CancellationToken cancellationToken = default)
-    {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
-        {
-            if (!IsUnlocked) return;
-
-            await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if (!await _syncService.HasConfigurationAsync().ConfigureAwait(false))
-                {
-                    return;
-                }
-
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var result = await _syncService.GetMergedDataVaultReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                entries.Clear();
-                foreach (var entry in result.MergedEntries)
-                {
-                    entries.Add(entry);
-                }
-
-                Preferences.Set("DataVaultLastSync", DateTime.Now);
-                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _syncLock.Release();
-            }
-
-            MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
         }
         catch
         {
@@ -659,26 +546,10 @@ public class DataVaultService
             try
             {
                 var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var isSyncConfigured = await _syncService.IsConfiguredAsync().ConfigureAwait(false);
-                var isReadOnlySync = isSyncConfigured && await IsReadOnlySyncAsync().ConfigureAwait(false);
-                if (isSyncConfigured)
-                {
-                    try
-                    {
-                        await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is IOException or System.Net.Http.HttpRequestException)
-                    {
-                        // Allow editing the local copy while the sync provider is offline.
-                        isSyncConfigured = false;
-                    }
-                }
-
                 var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
                 var current = existingIndex < 0 ? null : entries[existingIndex];
                 if (current is not null && (current.IsDeleted || current.ModifiedAt != entry.ModifiedAt))
                 {
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
                     MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
                     throw new VaultEntryConflictException();
                 }
@@ -700,7 +571,7 @@ public class DataVaultService
                     entries.Add(entry.Clone());
                 }
 
-                await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
+                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
                 if (!entries.Any(e => e.Id == entry.Id && !e.IsDeleted && e.ModifiedAt == entry.ModifiedAt))
                     throw new VaultEntryConflictException();
             }
@@ -730,20 +601,12 @@ public class DataVaultService
             {
                 var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
                 var entry = entries.FirstOrDefault(e => e.Id == entryId);
-                var isSyncConfigured = await _syncService.IsConfiguredAsync().ConfigureAwait(false);
-                var isReadOnlySync = isSyncConfigured && await IsReadOnlySyncAsync().ConfigureAwait(false);
-
-                if (isReadOnlySync)
-                {
-                    await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    entry = entries.FirstOrDefault(e => e.Id == entryId);
-                }
 
                 if (entry != null)
                 {
                     entry.IsDeleted = true;
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
-                    await SaveChangesAsync(entries, isSyncConfigured, isReadOnlySync, cancellationToken).ConfigureAwait(false);
+                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -757,89 +620,6 @@ public class DataVaultService
         {
             dataOperation.Failed();
             throw;
-        }
-    }
-
-    private async Task SaveChangesAsync(List<PasswordVaultEntry> entries, bool isSyncConfigured,
-        bool isReadOnlySync, CancellationToken cancellationToken)
-    {
-        // Commit locally before attempting an upload, including deletions.
-        await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-        if (!isSyncConfigured) return;
-        if (!isReadOnlySync)
-        {
-            try
-            {
-                await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                MainThread.BeginInvokeOnMainThread(async () =>
-                {
-                    if (Application.Current?.MainPage is Page page)
-                        await page.DisplayAlert("Synchronisation", $"Lokal gespeichert. Die Synchronisation ist fehlgeschlagen: {ex.Message}", "OK");
-                });
-                return;
-            }
-
-            // The sync provider may have merged additional remote entries.
-            await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-        }
-        Preferences.Set("DataVaultLastSync", DateTime.Now);
-    }
-
-    public async Task SyncNowAsync(CancellationToken cancellationToken = default)
-    {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
-        {
-            if (!IsUnlocked) return;
-
-            await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                if (await _syncService.HasConfigurationAsync().ConfigureAwait(false))
-                {
-                    var isReadOnlySync = await IsReadOnlySyncAsync().ConfigureAwait(false);
-                    if (isReadOnlySync)
-                    {
-                        await MergeFromSyncReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await _syncService.SyncDataVaultAsync(entries, cancellationToken).ConfigureAwait(false);
-                    }
-                    Preferences.Set("DataVaultLastSync", DateTime.Now);
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                _syncLock.Release();
-            }
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
-    }
-
-    private async Task<bool> IsReadOnlySyncAsync()
-    {
-        var mode = await _syncService.GetAccessModeAsync().ConfigureAwait(false);
-        return mode == Services.Synchronization.SyncAccessMode.ReadMerge;
-    }
-
-    private async Task MergeFromSyncReadOnlyAsync(IList<PasswordVaultEntry> entries, CancellationToken cancellationToken)
-    {
-        var result = await _syncService.GetMergedDataVaultReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-        entries.Clear();
-        foreach (var mergedEntry in result.MergedEntries)
-        {
-            entries.Add(mergedEntry);
         }
     }
 

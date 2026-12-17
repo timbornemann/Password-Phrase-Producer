@@ -33,16 +33,6 @@ public sealed class VaultMergeSecurityTests
     }
 
     [Fact]
-    public void IncompleteSyncDocumentCannotSilentlyOverwriteMissingSections()
-    {
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        const string missing = """{"passwordVault":[],"authenticator":[]}""";
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<SyncModels.ExternalVaultContent>(missing, options));
-        const string complete = """{"passwordVault":[],"dataVault":[],"authenticator":[]}""";
-        Assert.Empty(JsonSerializer.Deserialize<SyncModels.ExternalVaultContent>(complete, options)!.DataVault);
-    }
-
-    [Fact]
     public void DuplicateIdsFromBackupKeepOnlyNewestEntry()
     {
         var id = Guid.NewGuid();

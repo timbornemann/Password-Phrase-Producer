@@ -1,6 +1,5 @@
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
@@ -36,7 +35,7 @@ public sealed class VaultUnlockLifecycleTests : IDisposable
     [Theory]
     [InlineData(ProtectedAccess.PasswordVault)]
     [InlineData(ProtectedAccess.DataVault)]
-    public async Task LockCancelsBothQueuedPasswordUnlockPathsAndPreservesPreviousFailures(ProtectedAccess access)
+    public async Task LockCancelsQueuedPasswordUnlocksAndPreservesPreviousFailures(ProtectedAccess access)
     {
         var vault = await CreateLockedVaultAsync(access);
         Assert.False(await vault.Unlock("wrong", default));
@@ -45,7 +44,7 @@ public sealed class VaultUnlockLifecycleTests : IDisposable
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var blocker = _gate.RunBiometricAsync(access, () => release.Task);
         var normal = vault.Unlock(Password, default);
-        var local = vault.UnlockWithoutSync(Password, default);
+        var local = vault.Unlock(Password, default);
         var biometric = vault.UnlockBiometric(default);
         vault.Lock();
         release.SetResult(false);
@@ -57,7 +56,7 @@ public sealed class VaultUnlockLifecycleTests : IDisposable
         Assert.False(vault.IsUnlocked());
         Assert.Equal(0, _biometrics.Prompts);
         Assert.Equal(before, await _gate.GetStatusAsync(access));
-        Assert.True(await vault.UnlockWithoutSync(Password, default));
+        Assert.True(await vault.Unlock(Password, default));
         vault.Lock();
     }
 
@@ -71,7 +70,7 @@ public sealed class VaultUnlockLifecycleTests : IDisposable
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var blocker = _gate.RunBiometricAsync(access, () => release.Task);
         var normal = vault.Unlock(Password, cancel.Token);
-        var local = vault.UnlockWithoutSync("wrong", cancel.Token);
+        var local = vault.Unlock("wrong", cancel.Token);
         cancel.Cancel();
         release.SetResult(false);
         await blocker;
@@ -89,24 +88,22 @@ public sealed class VaultUnlockLifecycleTests : IDisposable
         await _app.SetupAsync("test app password", false);
         var files = new SecureFileService(_app);
         var merge = new VaultMergeService();
-        var sync = new SynchronizationService(_app, merge, new MemorySyncFiles());
         if (access == ProtectedAccess.PasswordVault)
         {
-            var passwords = new PasswordVaultService(_biometrics, files, merge, sync, _gate);
+            var passwords = new PasswordVaultService(_biometrics, files, merge, _gate);
             await passwords.SetMasterPasswordAsync(Password, true);
             passwords.Lock();
-            return new Vault(passwords.UnlockAsync, passwords.UnlockWithoutSyncAsync, passwords.TryUnlockWithStoredKeyAsync,
+            return new Vault(passwords.UnlockAsync, passwords.TryUnlockWithStoredKeyAsync,
                 passwords.Lock, () => passwords.IsUnlocked);
         }
 
-        var data = new DataVaultService(_biometrics, files, merge, sync, _gate);
+        var data = new DataVaultService(_biometrics, files, merge, _gate);
         await data.SetMasterPasswordAsync(Password, true);
         data.Lock();
-        return new Vault(data.UnlockAsync, data.UnlockWithoutSyncAsync, data.TryUnlockWithStoredKeyAsync,
+        return new Vault(data.UnlockAsync, data.TryUnlockWithStoredKeyAsync,
             data.Lock, () => data.IsUnlocked);
     }
 
     private sealed record Vault(Func<string, CancellationToken, Task<bool>> Unlock,
-        Func<string, CancellationToken, Task<bool>> UnlockWithoutSync,
         Func<CancellationToken, Task<bool>> UnlockBiometric, Action Lock, Func<bool> IsUnlocked);
 }

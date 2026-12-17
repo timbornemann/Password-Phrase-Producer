@@ -1,7 +1,6 @@
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
@@ -27,7 +26,7 @@ public sealed class TotpScopedReadTests : IAsyncLifetime
         _app = new AppLockService(_biometrics);
         _encryption = new TotpEncryptionService(new SecureFileService(_app), _biometrics, _attempts);
         var merge = new VaultMergeService();
-        _service = new TotpService(_encryption, merge, new SynchronizationService(_app, merge, new MemorySyncFiles()));
+        _service = new TotpService(_encryption, merge);
     }
 
     public async Task InitializeAsync()
@@ -173,7 +172,7 @@ public sealed class TotpScopedReadTests : IAsyncLifetime
         var attempts = new UnlockAttemptGate(new FailingCounterStore());
         var encryption = new TotpEncryptionService(_encryption.SecureFiles, _biometrics, attempts);
         var merge = new VaultMergeService();
-        var service = new TotpService(encryption, merge, new SynchronizationService(_app, merge, new MemorySyncFiles()));
+        var service = new TotpService(encryption, merge);
         var reads = 0;
         await Assert.ThrowsAsync<IOException>(() => service.ReadForLinkAsync(null, _ => reads++, default));
         Assert.Equal(1, _biometrics.Prompts);

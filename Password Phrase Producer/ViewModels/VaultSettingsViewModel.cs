@@ -13,11 +13,7 @@ using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Vault;
 using Password_Phrase_Producer.Services;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Storage;
-using Microsoft.Maui.Storage;
-using Microsoft.Maui.Graphics;
-using CommunityToolkit.Maui.Storage;
 
 namespace Password_Phrase_Producer.ViewModels;
 
@@ -29,28 +25,16 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     private readonly TotpEncryptionService _totpEncryptionService;
     private readonly TotpService _totpService;
     private readonly IAppLockService _appLockService;
-    private readonly ISynchronizationService _syncService;
-    private readonly Services.Storage.ISyncFileService _syncFileService;
     private readonly Command _changePasswordCommand;
     private readonly Command _changeDataVaultPasswordCommand;
     private readonly Command _changeAuthenticatorPasswordCommand;
     private readonly Command _configureAuthenticatorBiometricCommand;
     private readonly Command _changeAppPasswordCommand;
-    private readonly Command _configureSyncCommand;
-    private readonly Command _pickSyncFileCommand;
     private bool _isListening;
     private bool _hasVaultMasterPassword;
     private bool _hasDataVaultMasterPassword;
     private bool _hasAppPassword;
     
-    private bool _isSyncConfigured;
-    private string _syncPath = string.Empty;
-    private string _syncPassword = string.Empty;
-    private string _syncStatusMessage = string.Empty;
-    private Color _syncStatusColor = Colors.Gray;
-    private bool _isSyncBusy;
-    private bool _isSyncReadOnly;
-
     private bool _isVaultUnlocked;
     private bool _canUseBiometric;
     private bool _isBiometricConfigured;
@@ -102,9 +86,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         IBiometricAuthenticationService biometricAuthenticationService,
         TotpEncryptionService totpEncryptionService,
         TotpService totpService,
-        IAppLockService appLockService,
-        ISynchronizationService syncService,
-        Services.Storage.ISyncFileService syncFileService)
+        IAppLockService appLockService)
     {
         _vaultService = vaultService;
         _dataVaultService = dataVaultService;
@@ -112,8 +94,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         _totpEncryptionService = totpEncryptionService;
         _totpService = totpService;
         _appLockService = appLockService;
-        _syncService = syncService;
-        _syncFileService = syncFileService;
 
         _changePasswordCommand = new Command(async () => await ChangeMasterPasswordAsync(), () => !IsPasswordChangeBusy);
         ChangePasswordCommand = _changePasswordCommand;
@@ -128,14 +108,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
 
         _changeAppPasswordCommand = new Command(async () => await ChangeAppPasswordAsync(), () => !IsAppPasswordChangeBusy);
         ChangeAppPasswordCommand = _changeAppPasswordCommand;
-        
-        _configureSyncCommand = new Command(async () => await ConfigureSyncAsync(), () => !IsSyncBusy);
-        ConfigureSyncCommand = _configureSyncCommand;
-        
-        _pickSyncFileCommand = new Command(async () => await SelectSyncFileAsync(create: false), () => !IsSyncBusy);
-        PickSyncFileCommand = _pickSyncFileCommand;
-        
-        CreateSyncFileCommand = new Command(async () => await SelectSyncFileAsync(create: true), () => !IsSyncBusy);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -145,59 +117,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     public ICommand ChangeAuthenticatorPasswordCommand { get; }
     public ICommand ConfigureAuthenticatorBiometricCommand { get; }
     public ICommand ChangeAppPasswordCommand { get; }
-    public ICommand ConfigureSyncCommand { get; }
-    public ICommand PickSyncFileCommand { get; }
-    public ICommand CreateSyncFileCommand { get; }
-
-    public bool IsSyncConfigured
-    {
-        get => _isSyncConfigured;
-        private set => SetProperty(ref _isSyncConfigured, value);
-    }
-    
-    public string SyncPath
-    {
-        get => _syncPath;
-        set => SetProperty(ref _syncPath, value);
-    }
-    
-    public string SyncPassword
-    {
-        get => _syncPassword;
-        set => SetProperty(ref _syncPassword, value);
-    }
-    
-    public string SyncStatusMessage
-    {
-        get => _syncStatusMessage;
-        private set => SetProperty(ref _syncStatusMessage, value);
-    }
-    
-    public Color SyncStatusColor
-    {
-        get => _syncStatusColor;
-        private set => SetProperty(ref _syncStatusColor, value);
-    }
-    
-    public bool IsSyncBusy
-    {
-        get => _isSyncBusy;
-        private set
-        {
-            if (SetProperty(ref _isSyncBusy, value))
-            {
-                _configureSyncCommand.ChangeCanExecute();
-                _pickSyncFileCommand.ChangeCanExecute();
-                if (CreateSyncFileCommand is Command create) create.ChangeCanExecute();
-            }
-        }
-    }
-
-    public bool IsSyncReadOnly
-    {
-        get => _isSyncReadOnly;
-        set => SetProperty(ref _isSyncReadOnly, value);
-    }
 
     public bool IsVaultUnlocked
     {
@@ -648,7 +567,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     public void Deactivate()
     {
         _isListening = false;
-        SyncPassword = string.Empty;
         CurrentMasterPassword = string.Empty;
         NewMasterPassword = string.Empty;
         ConfirmMasterPassword = string.Empty;
@@ -674,7 +592,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         await RefreshDataVaultStateAsync(cancellationToken).ConfigureAwait(false);
         await RefreshAuthenticatorStateAsync(cancellationToken).ConfigureAwait(false);
         await RefreshAppLockStateAsync(cancellationToken).ConfigureAwait(false);
-        await RefreshSyncStateAsync();
     }
 
     private static async Task<bool> ReadBiometricOptionAsync(Func<Task<bool>> read)
@@ -865,24 +782,24 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
     public Task ImportDataVaultWithFilePasswordAsync(Stream stream, string filePassword, CancellationToken cancellationToken = default)
         => _dataVaultService.ImportWithFilePasswordAsync(stream, filePassword, cancellationToken);
 
-    public async Task<bool> UnlockVaultWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
+    public async Task<bool> UnlockVaultAsync(string password, CancellationToken cancellationToken = default)
     {
         if (_vaultService.IsUnlocked)
         {
             return true;
         }
 
-        return await _vaultService.UnlockWithoutSyncAsync(password, cancellationToken).ConfigureAwait(false);
+        return await _vaultService.UnlockAsync(password, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> UnlockDataVaultWithoutSyncAsync(string password, CancellationToken cancellationToken = default)
+    public async Task<bool> UnlockDataVaultAsync(string password, CancellationToken cancellationToken = default)
     {
         if (_dataVaultService.IsUnlocked)
         {
             return true;
         }
 
-        return await _dataVaultService.UnlockWithoutSyncAsync(password, cancellationToken).ConfigureAwait(false);
+        return await _dataVaultService.UnlockAsync(password, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> UnlockAuthenticatorWithPasswordAsync(string password, CancellationToken cancellationToken = default)
@@ -1105,7 +1022,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
                 return;
             }
 
-            if (wasLocked && !await _vaultService.UnlockWithoutSyncAsync(current).ConfigureAwait(false))
+            if (wasLocked && !await _vaultService.UnlockAsync(current).ConfigureAwait(false))
             {
                 await MainThread.InvokeOnMainThreadAsync(() => ChangePasswordError = "Das aktuelle Passwort ist falsch.");
                 return;
@@ -1356,7 +1273,7 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
                 return;
             }
 
-            if (wasLocked && !await _dataVaultService.UnlockWithoutSyncAsync(current).ConfigureAwait(false))
+            if (wasLocked && !await _dataVaultService.UnlockAsync(current).ConfigureAwait(false))
             {
                 await MainThread.InvokeOnMainThreadAsync(() => ChangeDataVaultPasswordError = "Das aktuelle Passwort ist falsch.");
                 return;
@@ -1446,263 +1363,6 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task SelectSyncFileAsync(bool create)
-    {
-        if (IsSyncBusy || !_appLockService.IsUnlocked) return;
-        IsSyncBusy = true;
-        string? path;
-        try
-        {
-            path = create
-                ? await _syncFileService.CreateAndPersistFileAsync("sync.vault")
-                : await _syncFileService.PickAndPersistFileAsync();
-            if (string.IsNullOrEmpty(path)) return;
-        }
-        catch (OperationCanceledException) { return; }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Sync-Dateiauswahl: {ex.GetType().Name}");
-            path = null;
-        }
-        finally { IsSyncBusy = false; }
-
-        if (_appLockService.IsUnlocked)
-            ApplySyncSelection(path, create);
-        else if (Application.Current is App app)
-            app.PendingSyncSelection = (path, create);
-    }
-
-    internal void ApplySyncSelection(string? path, bool created)
-    {
-        if (path is null)
-        {
-            SyncStatusMessage = "Kein dauerhafter Zugriff auf die Sync-Datei. Bitte wähle sie erneut aus.";
-            SyncStatusColor = Colors.Red;
-            return;
-        }
-
-        SyncPath = path;
-        var name = _syncFileService.GetDisplayName(path);
-        SyncStatusMessage = created ? $"Datei erstellt: {name}. Bitte Passwort festlegen." : $"Ausgewählt: {name}";
-        SyncStatusColor = created ? Colors.Orange : Colors.Green;
-    }
-
-    private async Task ConfigureSyncAsync()
-    {
-        if (IsSyncBusy) return;
-        IsSyncBusy = true;
-        SyncStatusMessage = "";
-        
-        try
-        {
-            if (string.IsNullOrWhiteSpace(SyncPath))
-            {
-                throw new InvalidOperationException("Bitte wähle einen Dateipfad.");
-            }
-            if (string.IsNullOrWhiteSpace(SyncPassword))
-            {
-                 throw new InvalidOperationException("Bitte gib ein Passwort ein.");
-            }
-
-            await _syncService.ConfigureAsync(SyncPath, SyncPassword);
-            
-            SyncStatusMessage = "Synchronisation erfolgreich eingerichtet.";
-            SyncStatusColor = Colors.Green;
-            SyncPassword = ""; // Clear password after success
-            
-            await RefreshSyncStateAsync();
-        }
-        catch (Exception ex)
-        {
-            SyncStatusMessage = $"Fehler: {ex.Message}";
-            SyncStatusColor = Colors.Red;
-        }
-        finally
-        {
-            IsSyncBusy = false;
-        }
-    }
-
-    public async Task SetSyncAccessModeAsync(bool isReadOnly)
-    {
-        if (IsSyncBusy) return;
-
-        IsSyncBusy = true;
-        try
-        {
-            var mode = isReadOnly ? SyncAccessMode.ReadMerge : SyncAccessMode.ReadWrite;
-            await _syncService.SetAccessModeAsync(mode).ConfigureAwait(false);
-
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                IsSyncReadOnly = isReadOnly;
-                SyncStatusMessage = isReadOnly
-                    ? "Sync-Modus: Nur lesen & zusammenführen."
-                    : "Sync-Modus: Lesen & Schreiben.";
-                SyncStatusColor = isReadOnly ? Colors.Orange : Colors.Green;
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            await MainThread.InvokeOnMainThreadAsync(() =>
-            {
-                SyncStatusMessage = $"Fehler beim Sync-Modus: {ex.Message}";
-                SyncStatusColor = Colors.Red;
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            await MainThread.InvokeOnMainThreadAsync(() => IsSyncBusy = false).ConfigureAwait(false);
-        }
-    }
-    
-    public async Task SyncAllVaultsAsync(CancellationToken cancellationToken = default)
-    {
-        try 
-        {
-            if (!await _syncService.HasConfigurationAsync())
-                throw new InvalidOperationException("Die Synchronisation ist nicht eingerichtet.");
-
-            IsSyncBusy = true;
-            SyncStatusMessage = "Synchronisiere...";
-            SyncStatusColor = Colors.Orange;
-
-            // Sync Password Vault
-            if (_vaultService.IsUnlocked)
-            {
-                await _vaultService.SyncNowAsync(cancellationToken);
-            }
-
-            // Sync Data Vault
-            if (_dataVaultService.IsUnlocked)
-            {
-                await _dataVaultService.SyncNowAsync(cancellationToken);
-            }
-
-            // Sync Authenticator
-            if (_totpEncryptionService.IsUnlocked)
-            {
-                // TotpService doesn't have SyncNowAsync, but SyncAfterUnlockAsync does the same thing
-                await _totpService.SyncAfterUnlockAsync(cancellationToken);
-            }
-            
-            cancellationToken.ThrowIfCancellationRequested();
-            SyncStatusMessage = "Manuelle Synchronisation erfolgreich.";
-            SyncStatusColor = Colors.Green;
-        }
-        catch (Exception ex)
-        {
-            var message = ex.InnerException != null ? $"{ex.Message} -> {ex.InnerException.Message}" : ex.Message;
-            SyncStatusMessage = $"Fehler beim Sync: {message}";
-            SyncStatusColor = Colors.Red;
-            throw; // Re-throw to let UI handle it too
-        }
-        finally
-        {
-            IsSyncBusy = false;
-        }
-    }
-
-    public async Task LoadFromSyncAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            if (!await _syncService.HasConfigurationAsync())
-                throw new InvalidOperationException("Die Synchronisation ist nicht eingerichtet.");
-
-            IsSyncBusy = true;
-            SyncStatusMessage = "Lade aus Sync-Datei...";
-            SyncStatusColor = Colors.Orange;
-
-            if (_vaultService.IsUnlocked)
-            {
-                await _vaultService.LoadFromSyncAsync(cancellationToken);
-            }
-
-            if (_dataVaultService.IsUnlocked)
-            {
-                await _dataVaultService.LoadFromSyncAsync(cancellationToken);
-            }
-
-            if (_totpEncryptionService.IsUnlocked)
-            {
-                await _totpService.LoadFromSyncAsync(cancellationToken);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            SyncStatusMessage = "Sync-Daten geladen (kein Upload).";
-            SyncStatusColor = Colors.Green;
-        }
-        catch (Exception ex)
-        {
-            var message = ex.InnerException != null ? $"{ex.Message} -> {ex.InnerException.Message}" : ex.Message;
-            SyncStatusMessage = $"Fehler beim Laden: {message}";
-            SyncStatusColor = Colors.Red;
-            throw;
-        }
-        finally
-        {
-            IsSyncBusy = false;
-        }
-    }
-
-    public async Task RemoveSyncConfigurationAsync()
-    {
-        if (IsSyncBusy) return;
-
-        IsSyncBusy = true;
-        SyncStatusMessage = string.Empty;
-
-        try
-        {
-            await _syncService.ClearConfigurationAsync();
-            SyncPath = string.Empty;
-            SyncPassword = string.Empty;
-            IsSyncConfigured = false;
-            SyncStatusMessage = "Sync-Verbindung entfernt.";
-            SyncStatusColor = Colors.Gray;
-        }
-        catch (Exception ex)
-        {
-            SyncStatusMessage = $"Fehler beim Entfernen: {ex.Message}";
-            SyncStatusColor = Colors.Red;
-            throw;
-        }
-        finally
-        {
-            IsSyncBusy = false;
-        }
-    }
-
-    private async Task RefreshSyncStateAsync()
-    {
-        var configured = await _syncService.HasConfigurationAsync();
-        var accessMode = await _syncService.GetAccessModeAsync().ConfigureAwait(false);
-        var isReadOnly = accessMode == SyncAccessMode.ReadMerge;
-        await MainThread.InvokeOnMainThreadAsync(() =>
-        {
-             IsSyncConfigured = configured;
-             IsSyncReadOnly = isReadOnly;
-             if (!configured && string.IsNullOrEmpty(SyncStatusMessage))
-             {
-                 SyncStatusMessage = "Nicht konfiguriert";
-                 SyncStatusColor = Colors.Gray;
-             }
-             if (configured && string.IsNullOrEmpty(SyncStatusMessage)) // Keep success message if just configured
-             {
-                 SyncStatusMessage = isReadOnly ? "Sync eingerichtet (Nur lesen & zusammenführen)" : "Sync eingerichtet";
-                 SyncStatusColor = Colors.Gray;
-                 
-                 // Pre-fill path if configured (read propery from SyncService? It stores in Preferences)
-                 // We don't have direct access here easily without exposing, but we can read preferences.
-                 SyncPath = Preferences.Get("SyncFilePath", "");
-             }
-        });
-        
-        // Notify timestamps
-        MainThread.BeginInvokeOnMainThread(NotifySyncTimestampsChanged);
-    }
-
     private void ClearPasswordFeedback()
     {
         ChangePasswordError = null;
@@ -1766,23 +1426,5 @@ public class VaultSettingsViewModel : INotifyPropertyChanged
         await _totpService.ResetVaultAsync(cancellationToken).ConfigureAwait(false);
         LockAuthenticator();
         await RefreshAuthenticatorStateAsync(cancellationToken).ConfigureAwait(false);
-    }
-    
-    public string PasswordVaultSyncTime => GetFormattedSyncTime("PasswordVaultLastSync");
-    public string DataVaultSyncTime => GetFormattedSyncTime("DataVaultLastSync");
-    public string AuthenticatorSyncTime => GetFormattedSyncTime("AuthenticatorLastSync");
-
-    private string GetFormattedSyncTime(string key)
-    {
-        var time = Preferences.Get(key, DateTime.MinValue);
-        if (time == DateTime.MinValue) return "Nie";
-        return time.ToLocalTime().ToString("g"); // Short date, short time
-    }
-
-    private void NotifySyncTimestampsChanged()
-    {
-        OnPropertyChanged(nameof(PasswordVaultSyncTime));
-        OnPropertyChanged(nameof(DataVaultSyncTime));
-        OnPropertyChanged(nameof(AuthenticatorSyncTime));
     }
 }

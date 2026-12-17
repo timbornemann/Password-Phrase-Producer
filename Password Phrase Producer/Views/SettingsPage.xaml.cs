@@ -32,7 +32,7 @@ public partial class SettingsPage : ContentPage
     private readonly TotpEncryptionService _authenticator;
     private LoadingPage? _loadingPage;
     private bool _vaultActionBusy;
-    private bool IsVaultActionBusy => _vaultActionBusy || _viewModel.IsSyncBusy ||
+    private bool IsVaultActionBusy => _vaultActionBusy ||
         _viewModel.IsPasswordChangeBusy || _viewModel.IsDataVaultPasswordChangeBusy ||
         _viewModel.IsAuthenticatorPasswordChangeBusy || _viewModel.IsAuthenticatorBiometricBusy ||
         _viewModel.IsAppPasswordChangeBusy;
@@ -57,13 +57,6 @@ public partial class SettingsPage : ContentPage
                                          DeviceInfo.Platform == DevicePlatform.Android;
         ShowSettingsCategory("security");
         ShowVaultPasswordCategory("password");
-    }
-
-    internal void ApplySyncSelection(string? path, bool created)
-    {
-        if (!_appLock.IsUnlocked) return;
-        ShowSettingsCategory("data");
-        _viewModel.ApplySyncSelection(path, created);
     }
 
     private async void OnSettingsCategoryClicked(object? sender, EventArgs e)
@@ -183,13 +176,12 @@ public partial class SettingsPage : ContentPage
 
     private async Task<bool> EnsureConfiguredVaultsAsync(CancellationToken token)
     {
-        // A manual sync runs only once, after all required prompts have succeeded.
         if (!_passwordVault.IsUnlocked && await _passwordVault.HasMasterPasswordAsync(token) &&
             !await PromptForVaultAsync(ProtectedAccess.PasswordVault, "Passwort-Tresor",
-                _viewModel.UnlockVaultWithoutSyncAsync, token)) return false;
+                _viewModel.UnlockVaultAsync, token)) return false;
         if (!_dataVault.IsUnlocked && await _dataVault.HasMasterPasswordAsync(token) &&
             !await PromptForVaultAsync(ProtectedAccess.DataVault, "Datentresor",
-                _viewModel.UnlockDataVaultWithoutSyncAsync, token)) return false;
+                _viewModel.UnlockDataVaultAsync, token)) return false;
         if (!_authenticator.IsUnlocked && await _authenticator.HasPasswordAsync() &&
             !await PromptForVaultAsync(ProtectedAccess.Authenticator, "Authenticator",
                 _viewModel.UnlockAuthenticatorWithPasswordAsync, token)) return false;
@@ -903,57 +895,5 @@ public partial class SettingsPage : ContentPage
         if (await _viewModel.VerifyAppPasswordAsync(password)) return true;
         await DisplayAlert("Fehler", "Das App-Passwort ist falsch.", "OK");
         return false;
-    }
-
-    private async void OnSyncAccessModeToggled(object sender, ToggledEventArgs e)
-    {
-        await _viewModel.SetSyncAccessModeAsync(e.Value);
-    }
-
-    private async void OnManualSyncClicked(object sender, EventArgs e) =>
-        await RunSyncAsync(loadOnly: false);
-
-    private async void OnLoadSyncClicked(object sender, EventArgs e) =>
-        await RunSyncAsync(loadOnly: true);
-
-    private async Task RunSyncAsync(bool loadOnly)
-    {
-        if (!_viewModel.IsSyncConfigured)
-        {
-            await DisplayAlert("Info", "Bitte richte die Synchronisation zuerst ein.", "OK");
-            return;
-        }
-
-        await RunVaultActionAsync(
-            loadOnly ? _viewModel.LoadFromSyncAsync : _viewModel.SyncAllVaultsAsync,
-            loadOnly ? "Lade Tresore …" : "Synchronisiere Tresore …",
-            preserveOpenVaults: true);
-    }
-
-    private async void OnRemoveSyncClicked(object sender, EventArgs e)
-    {
-        var popup = new ConfirmationPopup(
-            "Sync-Verbindung entfernen",
-            "Möchtest du die Sync-Verbindung wirklich löschen? Danach werden keine Daten mehr geladen oder hochgeladen.",
-            "Entfernen",
-            "Abbrechen",
-            confirmIsDestructive: true);
-
-        var result = await this.ShowPopupAsync(popup);
-        if (result is not bool confirm || !confirm)
-        {
-            return;
-        }
-
-        try
-        {
-            await _viewModel.RemoveSyncConfigurationAsync();
-        }
-        catch (Exception ex)
-        {
-            var fullError = ex.InnerException?.ToString() ?? ex.ToString();
-            if (fullError.Length > 800) fullError = fullError.Substring(0, 800) + "...";
-            await DisplayAlert("Fehler Details", fullError, "OK");
-        }
     }
 }

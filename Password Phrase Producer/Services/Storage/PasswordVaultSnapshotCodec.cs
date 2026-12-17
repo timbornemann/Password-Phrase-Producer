@@ -6,7 +6,7 @@ namespace Password_Phrase_Producer.Services.Storage;
 /// <summary>Reads legacy snapshots and writes a shape that legacy readers cannot silently truncate.</summary>
 internal static class PasswordVaultSnapshotCodec
 {
-    // Both local snapshots and sync files must block readers that would discard a field on save.
+    // Snapshots must block readers that would discard a field on save.
     internal static int RequiredVersion(IEnumerable<PasswordVaultEntryDto> entries)
     {
         var version = 2;
@@ -54,8 +54,9 @@ internal static class PasswordVaultSnapshotCodec
                     ?? throw new InvalidDataException("Ungültige Einträge im Passwort-Tresor.");
         if (items.Any(entry => entry is null))
             throw new InvalidDataException("Der Passwort-Tresor enthält einen ungültigen Eintrag.");
-        if (RequiredVersion(items) == 6 && (version.ValueKind != JsonValueKind.Number || version.GetInt32() != 6))
-            throw new InvalidDataException("Die Autofill-Zuordnungen benötigen das Tresorformat 6.");
+        var required = RequiredVersion(items);
+        if (version.ValueKind == JsonValueKind.Number ? version.GetInt32() < required : required == 6)
+            throw new InvalidDataException($"Diese Einträge benötigen das Tresorformat {required}.");
         return new PasswordVaultSnapshotDto
         {
             Entries = items,

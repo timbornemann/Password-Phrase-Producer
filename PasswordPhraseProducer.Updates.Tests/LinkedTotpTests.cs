@@ -5,7 +5,6 @@ using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
@@ -46,10 +45,9 @@ public sealed class LinkedTotpTests : IAsyncLifetime
         _app = new AppLockService(_biometrics, gate);
         var files = new SecureFileService(_app);
         var merge = new VaultMergeService();
-        var sync = new SynchronizationService(_app, merge, new MemorySyncFiles());
         _encryption = new TotpEncryptionService(files, _biometrics, gate);
-        _totp = new TotpService(_encryption, merge, sync);
-        _vault = new PasswordVaultService(_biometrics, files, merge, sync, gate);
+        _totp = new TotpService(_encryption, merge);
+        _vault = new PasswordVaultService(_biometrics, files, merge, gate);
         _links = new LinkedTotpService(_vault, _totp, _encryption, _biometrics, gate, _app, _time);
     }
 

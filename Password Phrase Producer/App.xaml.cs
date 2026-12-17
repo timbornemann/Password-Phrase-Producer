@@ -20,7 +20,6 @@ namespace Password_Phrase_Producer
         private bool _sleeping;
         private long _navigationGeneration;
         internal FileResult? PendingBackupImport { get; set; }
-        internal (string? Path, bool Created)? PendingSyncSelection { get; set; }
 
         public App(IServiceProvider serviceProvider, IAppLockService appLockService, IUnlockAttemptGate attemptGate,
             LocalTransferActivity localTransferActivity)
@@ -40,7 +39,6 @@ namespace Password_Phrase_Producer
                 MainThread.BeginInvokeOnMainThread(() =>
                 {
                     PendingBackupImport = null;
-                    PendingSyncSelection = null;
                     if (!_sleeping && !_appLockService.IsUnlocked && MainPage is not AppLoginPage)
                         MainPage = _serviceProvider.GetRequiredService<AppLoginPage>();
                 });
@@ -62,7 +60,6 @@ namespace Password_Phrase_Producer
             // Remove secrets and sensitive pages before the OS can retain an app preview.
             _sleeping = true;
             PendingBackupImport = null;
-            PendingSyncSelection = null;
             _navigationGeneration++;
             _appLockService.Lock();
             _serviceProvider.GetRequiredService<PasswordVaultService>().Lock();
@@ -84,6 +81,40 @@ namespace Password_Phrase_Producer
             await InitializeNavigationAsync();
         }
 
+
+        private static void ForgetLegacySyncFile()
+        {
+            // Retire only the app's key and file access. The user's external file remains untouched.
+            try
+            {
+                SecureStorage.Default.Remove("SyncCommonKey_Encrypted");
+                Preferences.Remove("SyncAccessMode");
+                Preferences.Remove("PasswordVaultLastSync");
+                Preferences.Remove("DataVaultLastSync");
+                Preferences.Remove("AuthenticatorLastSync");
+#if ANDROID
+                var path = Preferences.Get("SyncFilePath", "");
+                if (path.StartsWith("content://", StringComparison.Ordinal) &&
+                    global::Android.App.Application.Context.ContentResolver is { } resolver)
+                {
+                    var grant = resolver.PersistedUriPermissions?.FirstOrDefault(p => p.Uri?.ToString() == path);
+                    if (grant?.Uri is { } uri)
+                    {
+                        var flags = (grant.IsReadPermission ? global::Android.Content.ActivityFlags.GrantReadUriPermission : 0)
+                                  | (grant.IsWritePermission ? global::Android.Content.ActivityFlags.GrantWriteUriPermission : 0);
+                        resolver.ReleasePersistableUriPermission(uri, flags);
+                    }
+                }
+#endif
+                Preferences.Remove("SyncFilePath");
+            }
+            catch (Exception ex)
+            {
+                // Storage or a grant can be temporarily unavailable. Retry the cleanup at next startup.
+                System.Diagnostics.Debug.WriteLine($"Legacy sync cleanup: {ex.GetType().Name}");
+            }
+        }
+
         private async Task InitializeNavigationAsync()
         {
              var generation = ++_navigationGeneration;
@@ -96,6 +127,7 @@ namespace Password_Phrase_Producer
                  if (!_storageChecked)
                  {
                      await StartupDataGuard.VerifyAsync(FileSystem.AppDataDirectory, key => SecureStorage.Default.GetAsync(key));
+                     ForgetLegacySyncFile();
 #if IOS || MACCATALYST
                      // Previous biometric fallback persisted unwrapped vault keys.
                      SecureStorage.Default.Remove("PasswordVaultBiometricKey_V2");

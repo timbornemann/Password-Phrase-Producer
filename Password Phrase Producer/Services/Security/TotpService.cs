@@ -6,7 +6,6 @@ using System.Text.Json.Serialization;
 using OtpNet;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security.Otp;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Storage;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
@@ -19,7 +18,6 @@ public class TotpService
     private readonly string _totpFilePath;
     private readonly TotpEncryptionService _encryptionService;
     private readonly Services.Vault.VaultMergeService _vaultMergeService;
-    private readonly ISynchronizationService _syncService;
     private readonly JsonSerializerOptions _jsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly SemaphoreSlim _syncLock = new(1, 1);
 
@@ -33,12 +31,10 @@ public class TotpService
 
     public TotpService(
         TotpEncryptionService encryptionService,
-        Services.Vault.VaultMergeService vaultMergeService,
-        ISynchronizationService syncService)
+        Services.Vault.VaultMergeService vaultMergeService)
     {
         _encryptionService = encryptionService;
         _vaultMergeService = vaultMergeService;
-        _syncService = syncService;
         _totpFilePath = Path.Combine(FileSystem.AppDataDirectory, TotpFileName);
     }
 
@@ -355,10 +351,6 @@ public class TotpService
            && b.Secret is not null
            && a.Secret.AsSpan().SequenceEqual(b.Secret);
 
-    /// <summary>
-    /// Saves local edits before contacting the sync provider, so a failed remote sync
-    /// cannot discard a newly created authenticator entry.
-    /// </summary>
     private async Task<bool> MutateEntriesAsync(Func<List<TotpEntry>, bool> mutate, CancellationToken cancellationToken)
     {
         var generation = _encryptionService.LockGeneration;
@@ -374,31 +366,6 @@ public class TotpService
             }
 
             await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-
-            var isSyncConfigured = await _syncService.HasConfigurationAsync().ConfigureAwait(false);
-            if (isSyncConfigured)
-            {
-                try
-                {
-                    var result = await (await IsReadOnlySyncAsync().ConfigureAwait(false)
-                        ? _syncService.GetMergedAuthenticatorReadOnlyAsync(entries, cancellationToken)
-                        : _syncService.GetMergedAuthenticatorAsync(entries, cancellationToken)).ConfigureAwait(false);
-
-                    if (!TotpEntrySetComparer.AreEquivalent(entries, result.MergedEntries))
-                        await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
-
-                    Preferences.Set("AuthenticatorLastSync", DateTime.Now);
-                }
-                catch (Exception ex)
-                {
-                    if (ex is OperationCanceledException) throw;
-                    MainThread.BeginInvokeOnMainThread(async () =>
-                    {
-                        if (Application.Current?.MainPage is Page page)
-                            await page.DisplayAlert("Synchronisation", $"Der Eintrag wurde lokal gespeichert. Die Synchronisation ist fehlgeschlagen: {ex.Message}", "OK");
-                    });
-                }
-            }
 
             return true;
         }
@@ -791,80 +758,6 @@ public class TotpService
             throw;
         }
     }
-
-    public async Task SyncAfterUnlockAsync(CancellationToken cancellationToken = default)
-    {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
-        {
-            if (!await _syncService.HasConfigurationAsync().ConfigureAwait(false)) return;
-
-            EnsureUnlocked();
-            var changed = false;
-            await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var result = await (await IsReadOnlySyncAsync().ConfigureAwait(false)
-                    ? _syncService.GetMergedAuthenticatorReadOnlyAsync(entries, cancellationToken)
-                    : _syncService.GetMergedAuthenticatorAsync(entries, cancellationToken)).ConfigureAwait(false);
-                changed = !TotpEntrySetComparer.AreEquivalent(entries, result.MergedEntries);
-                if (changed)
-                    await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
-                Preferences.Set("AuthenticatorLastSync", DateTime.Now);
-            }
-            finally
-            {
-                _syncLock.Release();
-            }
-            if (changed) EntriesChanged?.Invoke(this, EventArgs.Empty);
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
-    }
-
-    private async Task<bool> IsReadOnlySyncAsync()
-    {
-        var mode = await _syncService.GetAccessModeAsync().ConfigureAwait(false);
-        return mode == SyncAccessMode.ReadMerge;
-    }
-
-    public async Task LoadFromSyncAsync(CancellationToken cancellationToken = default)
-    {
-        using var dataOperation = AppDataOperations.Shared.BeginOperation();
-        try
-        {
-            if (!await _syncService.HasConfigurationAsync().ConfigureAwait(false)) return;
-
-            EnsureUnlocked();
-            var changed = false;
-            await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var result = await _syncService.GetMergedAuthenticatorReadOnlyAsync(entries, cancellationToken).ConfigureAwait(false);
-                changed = !TotpEntrySetComparer.AreEquivalent(entries, result.MergedEntries);
-                if (changed)
-                    await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
-                Preferences.Set("AuthenticatorLastSync", DateTime.Now);
-            }
-            finally
-            {
-                _syncLock.Release();
-            }
-
-            if (changed) EntriesChanged?.Invoke(this, EventArgs.Empty);
-        }
-        catch
-        {
-            dataOperation.Failed();
-            throw;
-        }
-    }
-
 
     public async Task ResetVaultAsync(CancellationToken cancellationToken = default)
     {

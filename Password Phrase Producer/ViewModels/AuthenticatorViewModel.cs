@@ -17,11 +17,9 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
     private readonly TotpEncryptionService _encryptionService;
     private readonly IDispatcher _dispatcher;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
-    private readonly SemaphoreSlim _syncRunLock = new(1, 1);
     private IDispatcherTimer? _timer;
     private bool _isBusy;
     private bool _isActive;
-    private bool _hasSyncError;
     private bool _openingEditor;
     private string _searchQuery = string.Empty;
     private string _selectedCategory = string.Empty;
@@ -29,8 +27,6 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
     private IReadOnlyList<TotpEntryGroup> _entryGroups = [];
     private int _pendingLoads;
     private long _loadGeneration;
-    private long _activationGeneration;
-    private long _syncRequestGeneration;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -74,12 +70,6 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         set => SetProperty(ref _isBusy, value);
     }
 
-    public bool HasSyncError
-    {
-        get => _hasSyncError;
-        private set => SetProperty(ref _hasSyncError, value);
-    }
-
     public AuthenticatorViewModel(TotpService totpService, TotpEncryptionService encryptionService)
     {
         _totpService = totpService;
@@ -94,69 +84,25 @@ public class AuthenticatorViewModel : INotifyPropertyChanged
         ResetFiltersCommand = new Command(ResetFilters);
         DeleteEntryCommand = new Command<TotpViewModelItem>(DeleteEntryAsync);
         CopyCodeCommand = new Command<TotpViewModelItem>(CopyCodeAsync);
-        RefreshCommand = new Command(async () => await RefreshAsync());
+        RefreshCommand = new Command(async () => await LoadEntriesAsync());
     }
 
     public void Activate()
     {
         if (_isActive) return;
         _isActive = true;
-        var activation = Interlocked.Increment(ref _activationGeneration);
-        HasSyncError = false;
         _totpService.EntriesChanged += OnEntriesChanged;
         // The lock handler remains active while the editor covers the list.
         _encryptionService.Locked -= OnLocked;
         _encryptionService.Locked += OnLocked;
         StartTimer();
-        _ = ActivateAsync(activation);
-    }
-
-    private async Task ActivateAsync(long activation)
-    {
-        await LoadEntriesAsync();
-        await RunSyncAsync(activation);
-    }
-
-    private async Task RefreshAsync()
-    {
-        await LoadEntriesAsync();
-        await RunSyncAsync(Interlocked.Read(ref _activationGeneration));
-    }
-
-    private async Task RunSyncAsync(long activation)
-    {
-        var request = Interlocked.Increment(ref _syncRequestGeneration);
-        await _syncRunLock.WaitAsync();
-
-        try
-        {
-            if (!_isActive || !_totpService.IsUnlocked ||
-                activation != Interlocked.Read(ref _activationGeneration) ||
-                request != Interlocked.Read(ref _syncRequestGeneration)) return;
-
-            await Task.Run(() => _totpService.SyncAfterUnlockAsync());
-            if (_isActive && activation == Interlocked.Read(ref _activationGeneration))
-                await MainThread.InvokeOnMainThreadAsync(() => HasSyncError = false);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[Authenticator] Synchronisation fehlgeschlagen: {ex.GetType().Name}");
-            if (_isActive && activation == Interlocked.Read(ref _activationGeneration))
-                await MainThread.InvokeOnMainThreadAsync(() => HasSyncError = true);
-        }
-        finally
-        {
-            _syncRunLock.Release();
-        }
+        _ = LoadEntriesAsync();
     }
 
     public void Deactivate()
     {
         _isActive = false;
         Interlocked.Increment(ref _loadGeneration);
-        Interlocked.Increment(ref _activationGeneration);
-        Interlocked.Increment(ref _syncRequestGeneration);
-        HasSyncError = false;
         _totpService.EntriesChanged -= OnEntriesChanged;
         StopTimer();
         ReplaceGroups([]);

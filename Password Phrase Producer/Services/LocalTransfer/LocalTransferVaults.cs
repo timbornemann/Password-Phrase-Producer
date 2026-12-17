@@ -13,8 +13,6 @@ internal interface ILocalTransferProgress
     Task<LocalTransferInput> PromptAsync(bool setup, bool allowBiometrics, string? error, CancellationToken token);
 }
 
-// One scope per export/import. Only unlock the stores needed for this transfer,
-// and never trigger the provider sync that normally follows a vault unlock.
 internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVaultService data,
     TotpEncryptionService authenticator, IUnlockAttemptGate attempts, IBiometricAuthenticationService biometrics)
     : IDisposable
@@ -36,14 +34,14 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
         if (incoming?.PasswordVault != false && !passwords.IsUnlocked)
             _required.Add(new(ProtectedAccess.PasswordVault, "Passwort-Tresor",
                 await passwords.HasMasterPasswordAsync(token), () => passwords.IsUnlocked, passwords.Lock,
-                () => passwords.HasBiometricKeyAsync(token), passwords.UnlockWithoutSyncAsync,
-                passwords.TryUnlockWithStoredKeyWithoutSyncAsync,
+                () => passwords.HasBiometricKeyAsync(token), passwords.UnlockAsync,
+                passwords.TryUnlockWithStoredKeyAsync,
                 (password, ct) => passwords.SetMasterPasswordAsync(password, false, ct)));
         if (incoming?.DataVault != false && !data.IsUnlocked)
             _required.Add(new(ProtectedAccess.DataVault, "Datentresor",
                 await data.HasMasterPasswordAsync(token), () => data.IsUnlocked, data.Lock,
-                () => data.HasBiometricKeyAsync(token), data.UnlockWithoutSyncAsync,
-                data.TryUnlockWithStoredKeyWithoutSyncAsync,
+                () => data.HasBiometricKeyAsync(token), data.UnlockAsync,
+                data.TryUnlockWithStoredKeyAsync,
                 (password, ct) => data.SetMasterPasswordAsync(password, false, ct)));
         if (incoming?.Authenticator != false && !authenticator.IsUnlocked)
             _required.Add(new(ProtectedAccess.Authenticator, "Authenticator",

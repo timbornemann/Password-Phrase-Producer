@@ -41,7 +41,7 @@
             </Grid>
             <Label x:Name="Compatibility" Style="{StaticResource TargetHint}" IsVisible="False"
                    TextColor="{StaticResource BrandWarning}"
-                   Text="Zusätzliche Websites und App-Zuordnungen werden synchronisiert. Beim Speichern wird Tresorformat 6 verwendet. Aktualisiere vorher alle Geräte, damit sie den Tresor und seine Sicherungen weiterhin öffnen können." />
+                   Text="Zusätzliche Websites und App-Zuordnungen werden synchronisiert. Aktualisiere vorher alle Geräte, damit sie den Tresor und seine Sicherungen weiterhin öffnen können." />
             <VerticalStackLayout x:Name="Panel" IsVisible="False" Spacing="10">
                 <Label Text="Websites" FontSize="13" FontAttributes="Bold" TextColor="{StaticResource TextSecondary}" />
                 <Label x:Name="Primary" Style="{StaticResource TargetHint}" TextColor="{StaticResource TextSecondary}" />

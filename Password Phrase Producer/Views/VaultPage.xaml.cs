@@ -375,7 +375,7 @@ public partial class VaultPage : ContentPage
         {
             Debug.WriteLine($"Löschen fehlgeschlagen: {ex.GetType().Name}");
             await ShowEntryErrorAsync(appearance, "Löschen fehlgeschlagen",
-                "Prüfe den aktuellen Eintrag und die Verbindung zur Synchronisationsdatei.");
+                "Prüfe den aktuellen Eintrag und versuche es erneut.");
         }
     }
 
@@ -442,7 +442,7 @@ public partial class VaultPage : ContentPage
             Debug.WriteLine($"Speichern fehlgeschlagen: {ex.GetType().Name}");
             await ShowEntryErrorAsync(appearance, "Speichern fehlgeschlagen", ex is VaultEntryConflictException
                 ? "Der Eintrag wurde inzwischen geändert oder gelöscht. Bitte öffne ihn erneut."
-                : "Der Eintrag konnte nicht gespeichert werden. Prüfe den Tresor und die Synchronisation.");
+                : "Der Eintrag konnte nicht gespeichert werden. Prüfe, ob der Tresor noch entsperrt ist.");
         }
     }
 

@@ -3,7 +3,6 @@ using System.Text;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
-using Password_Phrase_Producer.Services.Synchronization;
 using Password_Phrase_Producer.Services.Vault;
 using Xunit;
 
@@ -17,7 +16,6 @@ public sealed class AutofillAccessTests : IDisposable
     private const string AuthPassword = "test authenticator password";
     private readonly string _previous = FileSystem.AppDataDirectory;
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("ppp-autofill-");
-    private readonly MemorySyncFiles _sync = new();
     private readonly UnlockAttemptGate _gate = new(new SecureUnlockAttemptStore());
     private readonly AppLockService _app;
     private readonly TotpEncryptionService _encryption;
@@ -61,10 +59,9 @@ public sealed class AutofillAccessTests : IDisposable
         _app = new AppLockService(bio, _gate);
         var files = new SecureFileService(_app);
         var merge = new VaultMergeService();
-        var sync = new SynchronizationService(_app, merge, _sync);
         _encryption = new TotpEncryptionService(files, bio, _gate);
-        _totp = new TotpService(_encryption, merge, sync);
-        _vault = new PasswordVaultService(bio, files, merge, sync, _gate);
+        _totp = new TotpService(_encryption, merge);
+        _vault = new PasswordVaultService(bio, files, merge, _gate);
         _service = new AutofillAccessService(_app, _vault, _totp, _encryption, _gate);
     }
 
@@ -132,7 +129,6 @@ public sealed class AutofillAccessTests : IDisposable
     public async Task RespectsEveryBiometricPolicyWithoutPublishingKeys(bool app, bool vault, bool auth)
     {
         await SetupAsync(app, vault, auth);
-        var previousAccesses = _sync.Accesses;
         Assert.Equal((app || vault, auth, true), await _service.OptionsAsync());
         Assert.Equal(auth, await _service.CanIncludeAuthenticatorAsync());
         using var access = await _service.OpenAsync(_device, true, Password, default);
@@ -144,7 +140,6 @@ public sealed class AutofillAccessTests : IDisposable
         Assert.False(_app.IsUnlocked);
         Assert.False(_vault.IsUnlocked);
         Assert.False(_totp.IsUnlocked);
-        Assert.Equal(previousAccesses, _sync.Accesses);
         var account = Assert.Single(access.Passwords);
         Assert.Equal("current", account.Password);
         Assert.Empty(account.PreviousPassword);
@@ -181,7 +176,7 @@ public sealed class AutofillAccessTests : IDisposable
         await SetupAsync();
         Assert.True(await _app.UnlockAsync(AppPassword));
         Assert.True(await _encryption.UnlockWithPasswordAsync(AuthPassword));
-        Assert.True(await _vault.UnlockWithoutSyncAsync(VaultPassword));
+        Assert.True(await _vault.UnlockAsync(VaultPassword));
         var duplicate = Guid.NewGuid();
         var deleted = Guid.NewGuid();
         var malformed = Guid.NewGuid();
@@ -257,7 +252,7 @@ public sealed class AutofillAccessTests : IDisposable
         await SetupAsync();
         using var first = await _service.OpenAsync(_device, true, Password, default);
         Assert.True(await _app.UnlockAsync(AppPassword));
-        Assert.True(await _vault.UnlockWithoutSyncAsync(VaultPassword));
+        Assert.True(await _vault.UnlockAsync(VaultPassword));
         await _vault.AddOrUpdateEntryAsync(new PasswordVaultEntry { Label = "new", Password = "new" });
         Assert.False(await _service.IsCurrentAsync(first.Generation, true));
         using var second = await _service.OpenAsync(_device, true, Password, default);

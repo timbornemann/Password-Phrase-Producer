@@ -37,16 +37,13 @@ public partial class AppShell : Shell
         if (Application.Current is not App app || app.Windows.FirstOrDefault()?.Page != this)
             return;
         var file = app.PendingBackupImport;
-        var sync = app.PendingSyncSelection;
-        if (file is null && sync is null) return;
+        if (file is null) return;
         app.PendingBackupImport = null;
-        app.PendingSyncSelection = null;
         try
         {
             await GoToAsync("//home/settings");
             if (app.Windows.FirstOrDefault()?.Page != this || CurrentPage is not SettingsPage settings) return;
-            if (file is not null) await settings.ImportSelectedFileAsync(file);
-            else if (sync is { } selection) settings.ApplySyncSelection(selection.Path, selection.Created);
+            await settings.ImportSelectedFileAsync(file);
         }
         catch (Exception ex)
         {
