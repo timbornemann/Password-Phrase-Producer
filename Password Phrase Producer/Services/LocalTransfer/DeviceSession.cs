@@ -13,6 +13,7 @@ internal interface IDeviceSessionView
     Task<LocalBackupContents> ConfiguredAsync(CancellationToken token);
     Task PrepareAsync(LocalBackupContents required, CancellationToken token);
     Task CreateMissingAsync(CancellationToken token);
+    Task<bool> UsePeerChoicesAsync(string peer, int count, CancellationToken token);
     Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,
         string peer, bool resuming, CancellationToken token);
 }
@@ -90,7 +91,7 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
         VerifyVaults(local, configured);
         var ownIndex = await Task.Run(() => DeviceIndex.Create(local, channel, token), token);
         var remoteIndex = await channel.ExchangeAsync(DeviceStep.Index, ownIndex, token);
-        var outgoing = ownIndex.Delta(local, remoteIndex);
+        var outgoing = await Task.Run(() => ownIndex.Delta(local, remoteIndex), token);
         view.Status("Übertrage fehlende Fassungen und Berichte in beide Richtungen …");
         var delta = await channel.ExchangeAsync(DeviceStep.Delta, outgoing, token);
         var remote = await Task.Run(() => remoteIndex.Reconstruct(delta, local, ownIndex, channel), token);
@@ -98,6 +99,14 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
         var first = isHost ? local : remote;
         var second = isHost ? remote : local;
 
+        // A disconnect immediately after the host confirms can leave a pending
+        // selection on just that device. A new host may opt in to preview it,
+        // but never accepts it implicitly or skips the final review.
+        var onlyPeerRemembers = !primary.Pending && secondary.Pending;
+        var offered = await channel.ExchangeAsync(DeviceStep.Resume, !isHost && onlyPeerRemembers
+            ? Invert(resume!.Decisions) : new Dictionary<string, MergeChoice>(), token);
+        if (offered.Count > 0 && (!isHost || !onlyPeerRemembers ||
+            offered.Any(p => p.Key.Length is 0 or > 512 || !Enum.IsDefined(p.Value)))) throw Invalid();
         channel.WatchForDisconnect();
         var choices = new Dictionary<string, MergeChoice>();
         SyncResult result;
@@ -106,6 +115,8 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
             // Decisions are stored relative to each installation, so a former
             // participant can host the next session without inverting choices.
             if (resume != null) choices = resume.Decisions;
+            else if (offered.Count != 0 && await view.UsePeerChoicesAsync(peer.Display, offered.Count, token))
+                choices = offered;
             while (true)
             {
                 view.Status("Berechne die Vorschau …");
@@ -119,7 +130,7 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
                 // counts. Show the resulting preview before final confirmation.
                 if (ready) break;
             }
-            await RememberAsync(saved: false);
+            await RememberAsync();
             var response = await channel.ExchangeAsync(DeviceStep.Choices, choices, token);
             if (response.Count != 0) throw Invalid();
         }
@@ -131,21 +142,21 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
             result = await CompareAsync(choices);
             if (!result.Preview.Complete || result.Preview.Conflicts.Count != choices.Count ||
                 result.Preview.Conflicts.Any(c => !choices.ContainsKey(c.Key))) throw Invalid();
-            await RememberAsync(saved: false);
+            await RememberAsync();
         }
 
         view.Status("Prüfe beide Ausgangsstände und das gemeinsame Ergebnis …");
         var target = await Task.Run(result.Fingerprint, token);
         var actual = await workspace.ReadAsync(token);
-        if (actual.Fingerprint() != local.Fingerprint()) throw Invalid();
+        if (!await Task.Run(() => actual.Fingerprint() == local.Fingerprint(), token)) throw Invalid();
         await VerifyAsync(DeviceStep.Ready);
 
         view.Status("Speichere die vereinbarten Änderungen …", saving: true);
         await workspace.ApplyAsync(local, result, token, view.CreateMissingAsync);
         var stored = await workspace.ReadAsync(token);
-        if (stored.Fingerprint() != target) throw Invalid();
+        if (await Task.Run(stored.Fingerprint, token) != target) throw Invalid();
         Saved = true;
-        await RememberAsync(saved: true);
+        await RememberAsync(target);
         view.Status($"Prüfe die Speicherbestätigung von {other.Display} …", saving: true);
         await VerifyAsync(DeviceStep.Stored);
         await VerifyAsync(DeviceStep.Receipt);
@@ -158,16 +169,10 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
             Task.Run(() => SyncWorkspace.Compare(first, second, operation, primary.Now, host.Id, peer.Id,
                 host.Name, peer.Name, selected), token);
 
-        async Task RememberAsync(bool saved)
+        async Task RememberAsync(string? saved = null)
         {
-            var relative = isHost ? choices : choices.ToDictionary(p => p.Key, p => p.Value switch
-            {
-                MergeChoice.Host => MergeChoice.Peer,
-                MergeChoice.Peer => MergeChoice.Host,
-                _ => p.Value
-            });
-            await workspace.RememberAsync(other.Id, new SyncResume(operation, active.Started, relative,
-                saved ? result.Fingerprint() : null), token);
+            var relative = isHost ? choices : Invert(choices);
+            await workspace.RememberAsync(other.Id, new SyncResume(operation, active.Started, relative, saved), token);
             Approved = true;
         }
 
@@ -179,6 +184,14 @@ internal sealed class DeviceSession(ISyncWorkspace workspace, IDeviceSessionView
             if (!CryptographicOperations.FixedTimeEquals(received, Prove(!isHost))) throw Invalid();
         }
     }
+
+    private static Dictionary<string, MergeChoice> Invert(Dictionary<string, MergeChoice> choices) =>
+        choices.ToDictionary(p => p.Key, p => p.Value switch
+        {
+            MergeChoice.Host => MergeChoice.Peer,
+            MergeChoice.Peer => MergeChoice.Host,
+            _ => p.Value
+        });
 
     private static void VerifyVaults(DeviceSnapshot snapshot, LocalBackupContents expected)
     {

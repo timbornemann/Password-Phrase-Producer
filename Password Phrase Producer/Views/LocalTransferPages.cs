@@ -273,6 +273,27 @@ internal sealed class DeviceSyncPage : ContentPage, IDeviceSessionView
         _vaults.PrepareAsync(required, _progress, token);
     public Task CreateMissingAsync(CancellationToken token) => _vaults.CreateMissingAsync(token);
 
+    public async Task<bool> UsePeerChoicesAsync(string peer, int count, CancellationToken token)
+    {
+        var response = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Content = Form(new VerticalStackLayout
+        {
+            Children =
+            {
+                Caption("Vorauswahl wiederherstellen?", 24, true),
+                Caption($"Nur {peer} hat deine Auswahl vor der Unterbrechung gespeichert. " +
+                    (count == 1 ? "Dort ist eine Entscheidung vorgemerkt." :
+                        $"Dort sind {count} Entscheidungen vorgemerkt."), 16),
+                Caption("Die Vorschau übernimmt nur Entscheidungen zu unveränderten Fassungen. " +
+                    "Du kannst jede Auswahl ändern. Beide Geräte speichern erst nach deiner Bestätigung."),
+                ActionButton("Mit Vorauswahl prüfen", () => response.TrySetResult(true), true),
+                ActionButton("Ohne Vorauswahl prüfen", () => response.TrySetResult(false)),
+                ActionButton("Abbrechen", Cancel)
+            }
+        });
+        return await response.Task.WaitAsync(token);
+    }
+
     public async Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,
         string peer, bool resuming, CancellationToken token)
     {

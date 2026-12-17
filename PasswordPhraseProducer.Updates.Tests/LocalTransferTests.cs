@@ -369,6 +369,26 @@ public sealed class LocalTransferTests
     }
 
     [Fact]
+    public async Task NewHostCanReviewSelectionSavedOnOnlyOneDeviceBeforeDisconnect()
+    {
+        var id = Guid.NewGuid();
+        var originalHost = new SessionFixture("PC", id) { FailWhenRemembering = true };
+        var phone = new SessionFixture("Telefon", id);
+        Assert.NotNull(await Record.ExceptionAsync(() => SyncAsync(originalHost, phone)));
+        Assert.NotNull(originalHost.Pending);
+        Assert.Null(phone.Pending);
+        Assert.False(originalHost.Saved.Task.IsCompleted);
+        var operation = originalHost.Pending.OperationId;
+        originalHost.FailWhenRemembering = false;
+        await SyncAsync(phone, originalHost);
+        Assert.True(phone.Offered);
+        Assert.True(phone.Resuming);
+        Assert.Equal(operation, Assert.Single(phone.State.History.Reports).Key);
+        Assert.Equal("PC", phone.State.Vaults.Single().Items[id].Password!.Label);
+        Assert.Equal(originalHost.State.Fingerprint(), phone.State.Fingerprint());
+    }
+
+    [Fact]
     public async Task DeniedPairingAndCanceledReviewCannotSaveOrCreateVaults()
     {
         var pc = new SessionFixture("PC", Guid.NewGuid());
@@ -469,6 +489,8 @@ public sealed class LocalTransferTests
         internal bool Created { get; private set; }
         internal bool Prepared { get; private set; }
         internal bool Resuming { get; private set; }
+        internal bool Offered { get; private set; }
+        internal bool FailWhenRemembering { get; set; }
         internal int Completed { get; private set; }
         internal string? PauseAt { get; set; }
         internal TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -504,6 +526,7 @@ public sealed class LocalTransferTests
         public Task RememberAsync(Guid partner, SyncResume resume, CancellationToken token)
         {
             Pending = resume;
+            if (FailWhenRemembering) throw new IOException("Interrupt before sending the selection");
             return Task.CompletedTask;
         }
 
@@ -553,6 +576,12 @@ public sealed class LocalTransferTests
         {
             if (State.Vaults.Count == 0) Created = true;
             return Task.CompletedTask;
+        }
+
+        public Task<bool> UsePeerChoicesAsync(string peer, int count, CancellationToken token)
+        {
+            Offered = true;
+            return Task.FromResult(true);
         }
 
         public async Task<Dictionary<string, MergeChoice>?> ReviewAsync(MergePreview preview, string host,

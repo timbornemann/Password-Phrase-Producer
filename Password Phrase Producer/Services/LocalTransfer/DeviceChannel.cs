@@ -9,7 +9,7 @@ namespace Password_Phrase_Producer.Services.LocalTransfer;
 // Every step is exchanged exactly once, in this order, over the authenticated stream.
 internal enum DeviceStep : byte
 {
-    Identity = 1, Permission, Vaults, Context, Index, Delta, Choices, Ready, Stored, Receipt
+    Identity = 1, Permission, Vaults, Context, Index, Delta, Resume, Choices, Ready, Stored, Receipt
 }
 
 internal sealed class DeviceChannel : IAsyncDisposable
@@ -128,7 +128,7 @@ internal sealed class DeviceChannel : IAsyncDisposable
             var limit = step switch
             {
                 DeviceStep.Delta => 128 << 20,
-                DeviceStep.Index or DeviceStep.Choices => 32 << 20,
+                DeviceStep.Index or DeviceStep.Resume or DeviceStep.Choices => 32 << 20,
                 _ => 16 << 10
             };
             if (IsHost) await SendAsync().ConfigureAwait(false);
