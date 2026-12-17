@@ -1,5 +1,4 @@
 using Microsoft.Maui.Controls;
-using Microsoft.Maui.Controls.Shapes;
 using Microsoft.Maui.Devices;
 using Microsoft.Maui.Graphics;
 using Password_Phrase_Producer.Services.LocalTransfer;
@@ -22,26 +21,14 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
     private readonly ActivityIndicator _spinner = new()
     {
         Color = Color.FromArgb("#A9BBC9"), HorizontalOptions = LayoutOptions.Center,
-        WidthRequest = 44, HeightRequest = 44
+        WidthRequest = 44, MinimumHeightRequest = 44
     };
     private readonly Label _message = new() { FontSize = 14, TextColor = SecondaryText };
-    private readonly Border _senderNotice = new()
+    private readonly Label _waiting = new()
     {
-        AutomationId = "LocalTransferSenderNotice", IsVisible = false,
-        BackgroundColor = Color.FromArgb("#1C2A34"), Stroke = new SolidColorBrush(Primary),
-        StrokeShape = new RoundRectangle { CornerRadius = 6 }, Padding = 16,
-        Content = new VerticalStackLayout
-        {
-            Spacing = 8,
-            Children =
-            {
-                new Label { Text = "Jetzt am Sender bestätigen", TextColor = Colors.White,
-                    FontAttributes = FontAttributes.Bold, FontSize = 18 },
-                new Label { Text = "Wechsle zum sendenden Gerät und tippe dort auf „Freigeben“. " +
-                    "Der Empfang startet danach automatisch.", TextColor = Color.FromArgb("#DDE2E6"),
-                    FontSize = 15, LineBreakMode = LineBreakMode.WordWrap }
-            }
-        }
+        AutomationId = "DeviceSyncWaiting", IsVisible = false,
+        BackgroundColor = Color.FromArgb("#1C2A34"), Padding = 16,
+        TextColor = Colors.White, FontAttributes = FontAttributes.Bold, FontSize = 17
     };
     private readonly Label _error = new() { FontSize = 13, TextColor = Color.FromArgb("#E88B91") };
     private readonly Entry _password = PasswordField("LocalTransferPassword");
@@ -50,24 +37,24 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
     private readonly Button _submit = new()
     {
         AutomationId = "LocalTransferSubmit", BackgroundColor = Primary, TextColor = Colors.White,
-        FontAttributes = FontAttributes.Bold, CornerRadius = 4, HeightRequest = 44
+        FontAttributes = FontAttributes.Bold, CornerRadius = 4, MinimumHeightRequest = 44
     };
     private readonly Button _biometrics = new()
     {
         AutomationId = "LocalTransferBiometrics", BackgroundColor = Input, TextColor = Colors.White,
         Text = DeviceInfo.Platform == DevicePlatform.WinUI ? "Mit Windows Hello entsperren" : "Mit Biometrie entsperren",
-        BorderColor = Primary, BorderWidth = 1, CornerRadius = 4, HeightRequest = 44
+        BorderColor = Primary, BorderWidth = 1, CornerRadius = 4, MinimumHeightRequest = 44
     };
     private readonly Button _cancel = new()
     {
         AutomationId = "LocalTransferCancel", Text = "Abbrechen", BackgroundColor = Input,
-        TextColor = Colors.White, CornerRadius = 4, HeightRequest = 44
+        TextColor = Colors.White, CornerRadius = 4, MinimumHeightRequest = 44
     };
     private readonly VerticalStackLayout _form;
     private TaskCompletionSource<LocalTransferInput>? _pending;
     private bool _setup;
 
-    public LocalTransferProgressView(bool sending, Action cancel)
+    public LocalTransferProgressView(Action cancel, string title = "Geräteabgleich")
     {
         BackgroundColor = Color.FromArgb("#0D1013");
         _confirmation.Placeholder = "Master-Passwort wiederholen";
@@ -97,7 +84,7 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
             Spacing = 6,
             Children =
             {
-                new Label { Text = sending ? "Senden" : "Empfangen", FontSize = 28, TextColor = Colors.White,
+                new Label { Text = title, FontSize = 28, TextColor = Colors.White,
                     FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 0, 0, 8) },
                 _step, _vault
             }
@@ -109,7 +96,7 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
         };
         var body = new ScrollView
         {
-            Content = new VerticalStackLayout { Spacing = 16, Children = { _senderNotice, _spinner, _message, _form } }
+            Content = new VerticalStackLayout { Spacing = 16, Children = { _waiting, _spinner, _message, _form } }
         };
         var layout = new Grid
         {
@@ -129,17 +116,18 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
 
     public void ShowBusy(string message, bool canCancel = true)
     {
-        _senderNotice.IsVisible = false;
+        _waiting.IsVisible = false;
         _message.Text = message;
         _message.HorizontalTextAlignment = TextAlignment.Center;
         _spinner.IsVisible = _spinner.IsRunning = true;
         _cancel.IsEnabled = canCancel;
     }
 
-    internal void ShowWaitingForSender()
+    internal void ShowWaiting(string message)
     {
-        ShowBusy("Warte auf Freigabe …");
-        _senderNotice.IsVisible = true;
+        ShowBusy("Der Abgleich wird anschließend automatisch fortgesetzt.");
+        _waiting.Text = message;
+        _waiting.IsVisible = true;
     }
 
     public void ShowStep(string vaultName, int step, int total)
@@ -169,7 +157,7 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
             _spinner.IsRunning = _spinner.IsVisible = false;
             _message.HorizontalTextAlignment = TextAlignment.Start;
             _message.Text = setup
-                ? "Lege ein neues Master-Passwort für dieses Gerät fest."
+                ? "Dieser Tresor fehlt hier. Lege ein lokales Master-Passwort fest. Der Tresor wird erst nach Bestätigung der Vorschau angelegt."
                 : allowBiometrics ? "Wähle, wie du diesen Tresor entsperren möchtest."
                                   : "Gib dein lokales Master-Passwort ein.";
             _password.Placeholder = setup ? "Neues Master-Passwort" : "Master-Passwort";
@@ -238,6 +226,6 @@ internal sealed class LocalTransferProgressView : ContentView, ILocalTransferPro
     {
         AutomationId = id, IsPassword = true, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
         TextColor = Colors.White, PlaceholderColor = Color.FromArgb("#8797A4"), BackgroundColor = Input,
-        ReturnType = ReturnType.Go, HeightRequest = 44, FontSize = 14
+        ReturnType = ReturnType.Go, MinimumHeightRequest = 44, FontSize = 14
     };
 }
