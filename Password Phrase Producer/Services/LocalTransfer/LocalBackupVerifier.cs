@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Password_Phrase_Producer.Models;
-using Password_Phrase_Producer.Services.Security;
+using Password_Phrase_Producer.Services.DeviceSync;
 using Password_Phrase_Producer.Services.Storage;
 
 namespace Password_Phrase_Producer.Services.LocalTransfer;
@@ -30,30 +30,15 @@ internal static class LocalBackupVerifier
         var backup = JsonSerializer.Deserialize<FullBackupDto>(data, Options)
                      ?? throw new InvalidDataException("Ungültiges Gesamtbackup.");
         if (backup.Version != 3)
-            throw new InvalidDataException("Lokaler Transfer akzeptiert nur Gesamtbackup-Version 3.");
+            throw new InvalidDataException("Die Prüfung erfordert ein Gesamtbackup der Version 3.");
         FullBackupIntegrity.Verify(backup, phrase, Options);
 
         if (backup.PasswordVault is not null)
-            BackupInput.VerifyDecryptable(backup.PasswordVault, phrase, bytes =>
-            {
-                var snapshot = PasswordVaultSnapshotCodec.Read(bytes, Options);
-                if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Passwort-Tresor-Snapshot.");
-                foreach (var entry in snapshot.Entries) _ = entry.ToModel();
-            }, passwordVault: true);
+            BackupInput.VerifyDecryptable(backup.PasswordVault, phrase, expectedVault: VaultKind.Password);
         if (backup.DataVault is not null)
-            BackupInput.VerifyDecryptable(backup.DataVault, phrase, bytes =>
-            {
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(bytes, Options);
-                if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Datentresor-Snapshot.");
-                foreach (var entry in snapshot.Entries) _ = entry.ToModel();
-            });
+            BackupInput.VerifyDecryptable(backup.DataVault, phrase, expectedVault: VaultKind.Data);
         if (backup.AuthenticatorEncrypted is not null)
-            BackupInput.VerifyDecryptable(backup.AuthenticatorEncrypted, phrase, bytes =>
-            {
-                var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(bytes, Options);
-                if (snapshot?.Entries is null) throw new InvalidDataException("Ungültiger Authenticator-Snapshot.");
-                foreach (var entry in snapshot.Entries) _ = entry.ToModel();
-            });
+            BackupInput.VerifyDecryptable(backup.AuthenticatorEncrypted, phrase, expectedVault: VaultKind.Authenticator);
 
         return new LocalBackupContents(backup.PasswordVault is not null, backup.DataVault is not null,
             backup.AuthenticatorEncrypted is not null);

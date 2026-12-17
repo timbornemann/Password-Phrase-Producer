@@ -1,4 +1,5 @@
 using PasswordPhraseProducer.Updates;
+using Password_Phrase_Producer.Services.DeviceSync;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -22,8 +23,10 @@ public static class DataVaultMessages
     public const string EntriesChanged = nameof(EntriesChanged);
 }
 
-public class DataVaultService
+public class DataVaultService : ISyncVault
 {
+    private const VaultKind Kind = VaultKind.Data;
+    private readonly VaultStateStore _states;
     private const string VaultFileName = "data-vault.json.enc";
     private const string PasswordSaltStorageKey = "DataVaultMasterPasswordSalt";
     private const string PasswordVerifierStorageKey = "DataVaultMasterPasswordVerifier";
@@ -67,6 +70,8 @@ public class DataVaultService
         _attemptGate = attemptGate ?? new UnlockAttemptGate(new SecureUnlockAttemptStore());
         _attemptGate.LockedOut += access => { if (access == ProtectedAccess.DataVault) Lock(); };
         _vaultFilePath = Path.Combine(FileSystem.AppDataDirectory, VaultFileName);
+        _states = new(Kind, _syncLock, () => LockGeneration, EnsureUnlocked, LoadStateInternalAsync,
+            (state, token) => WriteStateInternalAsync(state, token), () => MessagingCenter.Send(this, DataVaultMessages.EntriesChanged));
     }
 
     public bool IsUnlocked { get { lock (_keyStateLock) return _encryptionKey is not null; } }
@@ -117,9 +122,12 @@ public class DataVaultService
             var key = DeriveKey(password, salt, Pbkdf2Iterations);
             var verifier = CreateVerifier(key);
 
-            await SecureStorage.Default.SetAsync(PasswordSaltStorageKey, Convert.ToBase64String(salt)).ConfigureAwait(false);
-            await SecureStorage.Default.SetAsync(PasswordVerifierStorageKey, Convert.ToBase64String(verifier)).ConfigureAwait(false);
-            await SetStoredPbkdf2IterationsAsync(Pbkdf2Iterations).ConfigureAwait(false);
+            await SyncTransaction.AfterCommitAsync(async () =>
+            {
+                await SecureStorage.Default.SetAsync(PasswordSaltStorageKey, Convert.ToBase64String(salt)).ConfigureAwait(false);
+                await SecureStorage.Default.SetAsync(PasswordVerifierStorageKey, Convert.ToBase64String(verifier)).ConfigureAwait(false);
+                await SetStoredPbkdf2IterationsAsync(Pbkdf2Iterations).ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
             lock (_keyStateLock)
             {
@@ -131,17 +139,15 @@ public class DataVaultService
                 _encryptionKey = key;
                 _activePasswordMetadata = new PasswordMetadata(Convert.ToBase64String(salt), Convert.ToBase64String(verifier), Pbkdf2Iterations);
             }
-            UpdateStoredEntryCount(0);
-            await _attemptGate.ResetAsync(ProtectedAccess.DataVault).ConfigureAwait(false);
-
-            if (enableBiometrics)
+            await SyncTransaction.AfterCommitAsync(async () =>
             {
-                 await SetBiometricUnlockAsync(true, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                SecureStorage.Default.Remove(BiometricKeyStorageKey);
-            }
+                UpdateStoredEntryCount(0);
+                await _attemptGate.ResetAsync(ProtectedAccess.DataVault).ConfigureAwait(false);
+                if (enableBiometrics)
+                    await SetBiometricUnlockAsync(true, cancellationToken).ConfigureAwait(false);
+                else
+                    SecureStorage.Default.Remove(BiometricKeyStorageKey);
+            }).ConfigureAwait(false);
         }
         catch
         {
@@ -169,7 +175,7 @@ public class DataVaultService
                 if (!valid) cancellationToken.ThrowIfCancellationRequested();
                 return valid;
             }).ConfigureAwait(false);
-            return accepted && generation == LockGeneration;
+            return await CompleteUnlockAsync(accepted, generation, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && generation != LockGeneration)
         {
@@ -295,7 +301,7 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
 
                 var newSalt = RandomNumberGenerator.GetBytes(SaltSizeBytes);
                 byte[]? newKey = DeriveKey(newPassword, newSalt, Pbkdf2Iterations);
@@ -304,7 +310,7 @@ public class DataVaultService
 
                 try
                 {
-                    await SaveEntriesInternalAsync(entries, cancellationToken, newMetadata, newKey)
+                    await WriteStateInternalAsync(state, cancellationToken, newMetadata, newKey)
                         .ConfigureAwait(false);
                     lock (_keyStateLock)
                     {
@@ -343,12 +349,30 @@ public class DataVaultService
         }
     }
 
-    public Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default)
     {
         long generation;
         lock (_keyStateLock) generation = _lockGeneration;
-        return _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
-            () => TryUnlockWithStoredKeyCoreAsync(generation, cancellationToken));
+        var accepted = await _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
+            () => TryUnlockWithStoredKeyCoreAsync(generation, cancellationToken)).ConfigureAwait(false);
+        return await CompleteUnlockAsync(accepted, generation, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Reset takes the editor lock before the attempt gate. Release the gate before migrating the snapshot.
+    private async Task<bool> CompleteUnlockAsync(bool accepted, long generation, CancellationToken token)
+    {
+        if (!accepted || generation != LockGeneration) return false;
+        try
+        {
+            await _states.GetStateAsync(token).ConfigureAwait(false);
+            return generation == LockGeneration;
+        }
+        catch (Exception) when (generation != LockGeneration) { return false; }
+        catch
+        {
+            Lock();
+            throw;
+        }
     }
 
     private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, CancellationToken cancellationToken)
@@ -417,6 +441,8 @@ public class DataVaultService
                     _activePasswordMetadata = metadata;
                 }
 
+                return true;
+            }
             catch (UnauthorizedAccessException)
             {
                 if (acceptedKey) Lock();
@@ -431,8 +457,6 @@ public class DataVaultService
             {
                 if (key is not null) CryptographicOperations.ZeroMemory(key);
             }
-
-            return true;
         }
         catch
         {
@@ -512,7 +536,8 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var entries = Materialize(state);
                 var visibleEntries = entries
                     .Where(e => !e.IsDeleted) // Filter out soft-deleted items
                     .OrderBy(e => e.DisplayCategory, StringComparer.CurrentCultureIgnoreCase)
@@ -545,7 +570,8 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var entries = Materialize(state);
                 var existingIndex = entries.FindIndex(e => e.Id == entry.Id);
                 var current = existingIndex < 0 ? null : entries[existingIndex];
                 if (current is not null && (current.IsDeleted || current.ModifiedAt != entry.ModifiedAt))
@@ -571,9 +597,9 @@ public class DataVaultService
                     entries.Add(entry.Clone());
                 }
 
-                await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
-                if (!entries.Any(e => e.Id == entry.Id && !e.IsDeleted && e.ModifiedAt == entry.ModifiedAt))
-                    throw new VaultEntryConflictException();
+                await SaveEntriesInternalAsync(state, entries, cancellationToken).ConfigureAwait(false);
+                // An unchanged save retains its current revision.
+                entry.ModifiedAt = state.Items[entry.Id].ModifiedAt;
             }
             finally
             {
@@ -599,14 +625,15 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var entries = Materialize(state);
                 var entry = entries.FirstOrDefault(e => e.Id == entryId);
 
                 if (entry != null)
                 {
                     entry.IsDeleted = true;
                     entry.ModifiedAt = VaultMergeService.NextRevision(entry.ModifiedAt);
-                    await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+                    await SaveEntriesInternalAsync(state, entries, cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -634,21 +661,8 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var ordered = entries
-                    .OrderBy(e => e.DisplayCategory, StringComparer.CurrentCultureIgnoreCase)
-                    .ThenBy(e => e.Label, StringComparer.CurrentCultureIgnoreCase)
-                    .Select(PasswordVaultEntryDto.FromModel)
-                    .ToList();
-
-                var snapshot = new PasswordVaultSnapshotDto
-                {
-                    Entries = ordered,
-                    ExportedAt = DateTimeOffset.UtcNow
-                };
-
-                var plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
-
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var plainBytes = VaultStateCodec.Write(state);
                 try
                 {
                     var salt = RandomNumberGenerator.GetBytes(SaltSizeBytes);
@@ -705,6 +719,7 @@ public class DataVaultService
                       ?? throw new InvalidOperationException("Ungültiges Export-Format.");
 
             var validated = BackupInput.Validate(dto);
+            var legacySource = SHA256.HashData(validated.Cipher);
             var key = DeriveKey(filePassword, validated.Salt, dto.Iterations);
             byte[] plainBytes;
             try
@@ -722,30 +737,9 @@ public class DataVaultService
 
             try
             {
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(plainBytes, _jsonOptions)
-                              ?? throw new InvalidOperationException("Ungültiges Snapshot-Format.");
-
-                if (snapshot.Entries is null)
-                {
-                    return;
-                }
-
-                var entries = snapshot.Entries.Select(e => e.ToModel()).ToList();
-
-                await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                    var result = _vaultMergeService.MergeEntries(existingEntries, entries);
-                    await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _syncLock.Release();
-                }
-
+                var incoming = VaultStateCodec.Read(plainBytes, Kind, out _, legacySource: legacySource);
+                await _states.ImportAsync(incoming, cancellationToken).ConfigureAwait(false);
                 Lock();
-                MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
             }
             finally
             {
@@ -759,77 +753,59 @@ public class DataVaultService
         }
     }
 
-    private async Task<List<PasswordVaultEntry>> LoadEntriesInternalAsync(CancellationToken cancellationToken)
-    {
-        var vaultFile = await ReadVaultFileAsync(cancellationToken).ConfigureAwait(false);
-        if (vaultFile.Cipher.Length == 0)
-        {
-            UpdateStoredEntryCount(0);
-            return new List<PasswordVaultEntry>();
-        }
+    public Task<VaultState> GetStateAsync(CancellationToken token) => _states.GetStateAsync(token);
 
-        var decryptedBytes = await DecryptAsync(vaultFile.Cipher, cancellationToken).ConfigureAwait(false);
+    public Task SaveStateAsync(VaultState state, string expectedFingerprint, CancellationToken token) =>
+        _states.SaveStateAsync(state, expectedFingerprint, token);
+
+    private static List<PasswordVaultEntry> Materialize(VaultState state) =>
+        state.Passwords().Select(entry => entry.ToModel()).ToList();
+
+    // Caller holds the editor lock. Preserve the entire state even when there are no active entries.
+    private async Task<VaultState> LoadStateInternalAsync(CancellationToken token, bool maintain = true)
+    {
+        EnsureUnlocked();
+        var generation = LockGeneration;
+        var file = await ReadVaultFileAsync(token).ConfigureAwait(false);
+        if (file.Cipher.Length == 0) return new VaultState { Kind = Kind };
+
+        var bytes = await DecryptAsync(file.Cipher, token).ConfigureAwait(false);
         try
         {
-            if (decryptedBytes.Length == 0)
-            {
-                throw new InvalidDataException("Die Datentresor-Datei enthält keinen gültigen Snapshot.");
-            }
-
-            var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions);
-
-            if (snapshot?.Entries is null)
-            {
-                throw new InvalidDataException("Die Datentresor-Datei enthält keine Einträge-Liste.");
-            }
-
-            var entries = snapshot.Entries
-                .Select(dto => dto.ToModel())
-                .ToList();
-
-            UpdateStoredEntryCount(entries.Count);
-            return entries;
+            var state = VaultStateCodec.Read(bytes, Kind, out var migrated);
+            if (generation != LockGeneration) throw new OperationCanceledException("Der Tresor wurde gesperrt.");
+            // Never change a fingerprint while doing the compare-and-swap check.
+            if (maintain && (state.Prune(DateTimeOffset.UtcNow) || migrated))
+                await WriteStateInternalAsync(state, token).ConfigureAwait(false);
+            return state;
         }
-        catch (Exception ex) when (ex is JsonException || ex is NotSupportedException)
-        {
-             throw new InvalidDataException("Die Datentresor-Datei ist beschädigt oder hat ein ungültiges Format.", ex);
-        }
-        finally
-        {
-            Array.Clear(decryptedBytes);
-        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task SaveEntriesInternalAsync(IList<PasswordVaultEntry> entries, CancellationToken cancellationToken,
+    private Task SaveEntriesInternalAsync(VaultState state, IList<PasswordVaultEntry> entries, CancellationToken token)
+    {
+        state.UpdatePasswords(entries.Select(PasswordVaultEntryDto.FromModel));
+        return WriteStateInternalAsync(state, token);
+    }
+
+    private async Task WriteStateInternalAsync(VaultState state, CancellationToken cancellationToken,
         PasswordMetadata? metadataOverride = null, byte[]? encryptionKeyOverride = null)
     {
-        var ordered = entries
-            .OrderBy(e => e.DisplayCategory, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(e => e.Label, StringComparer.CurrentCultureIgnoreCase)
-            .Select(PasswordVaultEntryDto.FromModel)
-            .ToList();
-
-        var snapshot = new PasswordVaultSnapshotDto
-        {
-            Entries = ordered,
-            ExportedAt = DateTimeOffset.UtcNow
-        };
-
-        var plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
+        EnsureUnlocked();
+        var generation = LockGeneration;
+        var plainBytes = VaultStateCodec.Write(state);
         try
         {
             var encrypted = encryptionKeyOverride is null
                 ? await EncryptAsync(plainBytes, cancellationToken).ConfigureAwait(false)
                 : EncryptWithKey(plainBytes, encryptionKeyOverride);
             var vaultFile = await CreateVaultFileContentAsync(encrypted, cancellationToken, metadataOverride).ConfigureAwait(false);
-
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) throw new OperationCanceledException("Der Tresor wurde gesperrt.");
             await WriteVaultFileInternalAsync(vaultFile.RawContent, cancellationToken).ConfigureAwait(false);
-            UpdateStoredEntryCount(ordered.Count);
+            SyncTransaction.AfterCommit(() => UpdateStoredEntryCount(state.Items.Values.Count(e => !e.IsDeleted)));
         }
-        finally
-        {
-            Array.Clear(plainBytes);
-        }
+        finally { CryptographicOperations.ZeroMemory(plainBytes); }
     }
 
     private Task<byte[]> EncryptAsync(byte[] data, CancellationToken cancellationToken)
@@ -966,8 +942,8 @@ public class DataVaultService
                 return 0;
             }
 
-            var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decrypted, _jsonOptions);
-            var count = snapshot?.Entries?.Count ?? 0;
+            var state = VaultStateCodec.Read(decrypted, Kind);
+            var count = state.Items.Values.Count(e => !e.IsDeleted);
             UpdateStoredEntryCount(count);
             return count;
         }
@@ -1193,10 +1169,11 @@ public class DataVaultService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var existingEntries = Materialize(state);
                 var result = _vaultMergeService.MergeEntries(existingEntries, incomingEntries);
 
-                await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
+                await SaveEntriesInternalAsync(state, result.MergedEntries, cancellationToken).ConfigureAwait(false);
                 return result;
             }
             finally
@@ -1234,21 +1211,11 @@ public class DataVaultService
                 throw new InvalidOperationException("Die Sicherung lässt sich mit dem Tresorschlüssel nicht entschlüsseln.", ex);
             }
 
-            List<PasswordVaultEntry> incomingEntries;
-            try
-            {
-                var snapshot = JsonSerializer.Deserialize<PasswordVaultSnapshotDto>(decryptedBytes, _jsonOptions)
-                    ?? throw new InvalidDataException("Die Sicherung enthält keinen gültigen Datentresor.");
-                incomingEntries = snapshot.Entries.Select(e => e.ToModel()).ToList();
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(decryptedBytes);
-            }
+            VaultState incoming;
+            try { incoming = VaultStateCodec.Read(decryptedBytes, Kind); }
+            finally { CryptographicOperations.ZeroMemory(decryptedBytes); }
 
-            await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
-
-            MessagingCenter.Send(this, DataVaultMessages.EntriesChanged);
+            await _states.ImportAsync(incoming, cancellationToken).ConfigureAwait(false);
         }
         catch
         {

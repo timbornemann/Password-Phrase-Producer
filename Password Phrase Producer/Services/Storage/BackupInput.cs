@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
 using Password_Phrase_Producer.Models;
+using Password_Phrase_Producer.Services.DeviceSync;
 
 namespace Password_Phrase_Producer.Services.Storage;
 
@@ -52,7 +53,7 @@ internal static class BackupInput
     }
 
     internal static void VerifyDecryptable(PortableBackupDto backup, string password,
-        Action<byte[]>? validateSnapshot = null, bool passwordVault = false)
+        Action<byte[]>? validateSnapshot = null, bool passwordVault = false, VaultKind? expectedVault = null)
     {
         var validated = Validate(backup);
         var key = Rfc2898DeriveBytes.Pbkdf2(password, validated.Salt, backup.Iterations,
@@ -71,6 +72,12 @@ internal static class BackupInput
                 validated.Cipher.AsSpan(12 + cipherLength, 16), plaintext);
             using var document = JsonDocument.Parse(plaintext);
             var root = document.RootElement;
+            if (expectedVault is { } kind)
+            {
+                _ = VaultStateCodec.Read(plaintext, kind);
+                validateSnapshot?.Invoke(plaintext);
+                return;
+            }
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries))
                 throw new InvalidDataException("Die Sicherungsdatei enthält keinen gültigen Snapshot.");
             if (root.TryGetProperty("schemaVersion", out var schema))

@@ -1,4 +1,5 @@
 using PasswordPhraseProducer.Updates;
+using Password_Phrase_Producer.Services.DeviceSync;
 using System.IO;
 using System.Security.Cryptography;
 using Microsoft.Maui.Storage;
@@ -29,6 +30,7 @@ public class TotpEncryptionService
     private readonly IUnlockAttemptGate _attemptGate;
     private readonly string _keyFilePath;
     private readonly string _dataFilePath;
+    internal Func<CancellationToken, Task>? OnOpened { get; set; }
     private readonly object _keyStateLock = new();
     private long _lockGeneration;
     private byte[]? _unlockedKey;
@@ -99,7 +101,7 @@ public class TotpEncryptionService
 
             // A new store must never inherit biometric access from a deleted one.
             CredentialsChanging?.Invoke();
-            SecureStorage.Default.Remove(BiometricKeyStorageKey);
+            SyncTransaction.AfterCommit(() => SecureStorage.Default.Remove(BiometricKeyStorageKey));
 
             // Generate a new master key
             var masterKey = new byte[32]; // 256-bit key
@@ -129,7 +131,8 @@ public class TotpEncryptionService
                 _unlockedKey = masterKey;
                 _isUnlocked = true;
             }
-            await _attemptGate.ResetAsync(ProtectedAccess.Authenticator).ConfigureAwait(false);
+            await SyncTransaction.AfterCommitAsync(() => _attemptGate.ResetAsync(ProtectedAccess.Authenticator))
+                .ConfigureAwait(false);
         }
         catch
         {
@@ -154,6 +157,7 @@ public class TotpEncryptionService
                 if (generation != LockGeneration) throw new OperationCanceledException();
                 return valid;
             }).ConfigureAwait(false);
+            if (accepted && generation == LockGeneration) await MaintainSnapshotAsync(default).ConfigureAwait(false);
             return accepted && generation == LockGeneration;
         }
         catch (OperationCanceledException) when (generation != LockGeneration)
@@ -370,7 +374,20 @@ public class TotpEncryptionService
         var generation = LockGeneration;
         var accepted = await _attemptGate.RunBiometricAsync(ProtectedAccess.Authenticator,
             () => UnlockWithBiometricsCoreAsync(generation, cancellationToken)).ConfigureAwait(false);
+        if (accepted && generation == LockGeneration) await MaintainSnapshotAsync(cancellationToken).ConfigureAwait(false);
         return accepted && generation == LockGeneration;
+    }
+
+    // Run after releasing the attempt gate. A scoped link read can hold the snapshot lock while waiting for it.
+    private async Task MaintainSnapshotAsync(CancellationToken token)
+    {
+        if (OnOpened is not { } opened) return;
+        try { await opened(token).ConfigureAwait(false); }
+        catch
+        {
+            Lock();
+            throw;
+        }
     }
 
     private async Task<bool> UnlockWithBiometricsCoreAsync(long generation, CancellationToken cancellationToken,
@@ -640,8 +657,8 @@ public class TotpEncryptionService
 
     private async Task VerifyDataFileAsync(byte[] key, CancellationToken cancellationToken, LinkSnapshot? snapshot)
     {
-        if (!File.Exists(_dataFilePath)) return;
-        var encrypted = await File.ReadAllBytesAsync(_dataFilePath, cancellationToken).ConfigureAwait(false);
+        if (!SyncTransaction.Exists(_dataFilePath)) return;
+        var encrypted = await SyncTransaction.ReadAsync(_dataFilePath, cancellationToken).ConfigureAwait(false);
         if (snapshot is not null) snapshot.Ciphertext = encrypted;
         byte[]? plain = DecryptWithKey(encrypted, key);
         try

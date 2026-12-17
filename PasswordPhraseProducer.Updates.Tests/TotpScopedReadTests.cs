@@ -70,7 +70,8 @@ public sealed class TotpScopedReadTests : IAsyncLifetime
             Assert.Equal(active.Id, borrowedEntry.Id);
             Assert.Equal(active.Secret, borrowedEntry.Secret);
             Assert.Equal(deleted.Id, Assert.Single(entries, item => item.IsDeleted).Id);
-            buffers = entries.Select(item => Assert.IsType<byte[]>(item.Secret)).ToArray();
+            Assert.Null(Assert.Single(entries, item => item.IsDeleted).Secret);
+            buffers = entries.Where(item => !item.IsDeleted).Select(item => Assert.IsType<byte[]>(item.Secret)).ToArray();
         }, default));
         Assert.Equal(generation, _encryption.LockGeneration);
         Assert.False(_service.IsUnlocked);

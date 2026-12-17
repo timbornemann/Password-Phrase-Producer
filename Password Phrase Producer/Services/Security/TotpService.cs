@@ -1,19 +1,19 @@
 using PasswordPhraseProducer.Updates;
+using Password_Phrase_Producer.Services.DeviceSync;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OtpNet;
 using Password_Phrase_Producer.Models;
 using Password_Phrase_Producer.Services.Security.Otp;
 using Password_Phrase_Producer.Services.Storage;
-using Microsoft.Maui.ApplicationModel;
-using Microsoft.Maui.Controls;
 
 namespace Password_Phrase_Producer.Services.Security;
 
-public class TotpService
+public class TotpService : ISyncVault
 {
+    private const VaultKind Kind = VaultKind.Authenticator;
+    private readonly VaultStateStore _states;
     private const string TotpFileName = "totp_data.json.enc";
     private readonly string _totpFilePath;
     private readonly TotpEncryptionService _encryptionService;
@@ -22,7 +22,7 @@ public class TotpService
     private readonly SemaphoreSlim _syncLock = new(1, 1);
 
     public event EventHandler? EntriesChanged;
-    // Called synchronously under _syncLock. Observers must not retain or modify these entries.
+    // Observers run after the write commits and must not retain or modify these entries.
     internal event Action<IReadOnlyList<TotpEntry>>? SnapshotSaved;
 
     public bool IsUnlocked => _encryptionService.IsUnlocked;
@@ -36,6 +36,9 @@ public class TotpService
         _encryptionService = encryptionService;
         _vaultMergeService = vaultMergeService;
         _totpFilePath = Path.Combine(FileSystem.AppDataDirectory, TotpFileName);
+        _states = new(Kind, _syncLock, () => _encryptionService.LockGeneration, EnsureUnlocked,
+            LoadStateInternalAsync, WriteStateInternalAsync, () => EntriesChanged?.Invoke(this, EventArgs.Empty));
+        _encryptionService.OnOpened = token => _states.GetStateAsync(token);
     }
 
     private void EnsureUnlocked()
@@ -72,8 +75,8 @@ public class TotpService
         await _syncLock.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!File.Exists(_totpFilePath) || linked.Count == 0) return [];
-            var ciphertext = await File.ReadAllBytesAsync(_totpFilePath, token).ConfigureAwait(false);
+            if (!SyncTransaction.Exists(_totpFilePath) || linked.Count == 0) return [];
+            var ciphertext = await SyncTransaction.ReadAsync(_totpFilePath, token).ConfigureAwait(false);
             var plaintext = TotpEncryptionService.DecryptWithKey(ciphertext, key);
             try
             {
@@ -81,18 +84,25 @@ public class TotpService
                 var options = new JsonSerializerOptions(_jsonOptions) { Converters = { secrets } };
                 using var document = JsonDocument.Parse(plaintext);
                 var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var entries) ||
-                    entries.ValueKind != JsonValueKind.Array)
-                    throw new InvalidDataException("Ungültige Authenticator-Datei.");
-                // Identify duplicates before filtering. A deleted or broken copy
-                // makes its ID ambiguous even when another copy is valid.
                 var candidates = new Dictionary<Guid, JsonElement>();
-                foreach (var entry in entries.EnumerateArray())
+                if (VaultStateCodec.IsCurrent(root, Kind))
                 {
-                    if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("id", out var identifier) ||
-                        identifier.ValueKind != JsonValueKind.String || !identifier.TryGetGuid(out var id) ||
-                        id == Guid.Empty || !linked.Contains(id)) continue;
-                    if (!candidates.TryAdd(id, entry)) candidates[id] = default;
+                    foreach (var (id, value, _) in VaultStateCodec.CurrentItems(root, Kind))
+                        if (linked.Contains(id) && value.ValueKind != JsonValueKind.Null)
+                            candidates.Add(id, value);
+                }
+                else
+                {
+                    if (root.GetProperty("entries").ValueKind != JsonValueKind.Array)
+                        throw new InvalidDataException("Ungültige Authenticator-Datei.");
+                    // Duplicate IDs, including a deleted or broken copy, are ambiguous.
+                    foreach (var entry in root.GetProperty("entries").EnumerateArray())
+                    {
+                        if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("id", out var identifier) ||
+                            identifier.ValueKind != JsonValueKind.String || !identifier.TryGetGuid(out var id) ||
+                            id == Guid.Empty || !linked.Contains(id)) continue;
+                        if (!candidates.TryAdd(id, entry)) candidates[id] = default;
+                    }
                 }
                 var result = new List<TotpEntry>();
                 foreach (var entry in candidates.Values)
@@ -129,11 +139,26 @@ public class TotpService
             if (plaintext is not null)
             {
                 var options = new JsonSerializerOptions(_jsonOptions) { Converters = { secrets } };
-                var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(plaintext, options)
-                    ?? throw new InvalidDataException("Die Authenticator-Datei enthält keinen gültigen Snapshot.");
-                foreach (var dto in snapshot.Entries)
-                    entries.Add(dto.ToModel(allowIncompleteLocalEntry: true));
-                snapshot.Entries.Clear();
+                using var document = JsonDocument.Parse(plaintext);
+                var root = document.RootElement;
+                if (VaultStateCodec.IsCurrent(root, Kind))
+                {
+                    foreach (var (id, value, modified) in VaultStateCodec.CurrentItems(root, Kind))
+                    {
+                        if (value.ValueKind == JsonValueKind.Null)
+                            entries.Add(new TotpEntry { Id = id, IsDeleted = true, ModifiedAt = modified });
+                        else
+                            entries.Add((value.Deserialize<TotpEntryDto>(options) ?? throw new InvalidDataException())
+                                .ToModel(allowIncompleteLocalEntry: true));
+                    }
+                }
+                else
+                {
+                    var snapshot = root.Deserialize<TotpSnapshotDto>(options)
+                        ?? throw new InvalidDataException("Die Authenticator-Datei enthält keinen gültigen Snapshot.");
+                    foreach (var dto in snapshot.Entries)
+                        entries.Add(dto.ToModel(allowIncompleteLocalEntry: true));
+                }
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (generation != _encryptionService.LockGeneration) return false;
@@ -194,7 +219,8 @@ public class TotpService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var entries = Materialize(state);
                 if (!_encryptionService.IsUnlocked || generation != _encryptionService.LockGeneration)
                 {
                     foreach (var entry in entries)
@@ -271,7 +297,7 @@ public class TotpService
 
     /// <summary>
     /// Imports scanned accounts (otpauth:// or Google Authenticator export) in one step, so a
-    /// large export is saved and synchronized only once. Accounts that already exist with the
+    /// large export is saved only once. Accounts that already exist with the
     /// same secret and settings are skipped, unsupported ones (HOTP, MD5) are only counted.
     /// </summary>
     public async Task<TotpImportResult> ImportAccountsAsync(IEnumerable<OtpAccount> accounts,
@@ -357,7 +383,8 @@ public class TotpService
         await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+            var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+            var entries = Materialize(state);
             if (!_encryptionService.IsUnlocked || generation != _encryptionService.LockGeneration)
                 throw new InvalidOperationException("Der Authenticator wurde gesperrt.");
             if (!mutate(entries))
@@ -365,7 +392,7 @@ public class TotpService
                 return false;
             }
 
-            await SaveEntriesInternalAsync(entries, cancellationToken).ConfigureAwait(false);
+            await SaveEntriesInternalAsync(state, entries, cancellationToken).ConfigureAwait(false);
 
             return true;
         }
@@ -404,81 +431,67 @@ public class TotpService
         }
     }
 
-    private async Task<List<TotpEntry>> LoadEntriesInternalAsync(CancellationToken cancellationToken)
+    public Task<VaultState> GetStateAsync(CancellationToken token) => _states.GetStateAsync(token);
+
+    public Task SaveStateAsync(VaultState state, string expectedFingerprint, CancellationToken token) =>
+        _states.SaveStateAsync(state, expectedFingerprint, token);
+
+    private static List<TotpEntry> Materialize(VaultState state) =>
+        state.Totps().Select(dto => dto.ToModel(allowIncompleteLocalEntry: true)).ToList();
+
+    private async Task<VaultState> LoadStateInternalAsync(CancellationToken token, bool maintain = true)
     {
-        if (!File.Exists(_totpFilePath))
+        EnsureUnlocked();
+        var generation = _encryptionService.LockGeneration;
+        if (!SyncTransaction.Exists(_totpFilePath)) return new VaultState { Kind = Kind };
+        var encrypted = await SyncTransaction.ReadAsync(_totpFilePath, token).ConfigureAwait(false);
+        if (encrypted.Length == 0) throw new InvalidDataException("Die vorhandene Authenticator-Datei ist leer.");
+        byte[] bytes;
+        try { bytes = _encryptionService.Decrypt(encrypted); }
+        catch (CryptographicException ex)
         {
-            return new List<TotpEntry>();
+            throw new InvalidDataException("Die Authenticator-Datei lässt sich nicht entschlüsseln.", ex);
         }
-
-        var encryptedBytes = await File.ReadAllBytesAsync(_totpFilePath, cancellationToken).ConfigureAwait(false);
-        if (encryptedBytes.Length == 0)
-        {
-            throw new InvalidDataException("Die vorhandene Authenticator-Datei ist leer.");
-        }
-
-        byte[]? decryptedBytes = null;
         try
         {
-            decryptedBytes = _encryptionService.Decrypt(encryptedBytes);
-
-            if (decryptedBytes.Length == 0)
-            {
-                throw new InvalidDataException("Die Authenticator-Datei enthält keinen gültigen Snapshot.");
-            }
-
-            try
-            {
-                var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(decryptedBytes, _jsonOptions);
-                if (snapshot?.Entries is null)
-                    throw new InvalidDataException("Die Authenticator-Datei enthält keine Einträge-Liste.");
-                return snapshot.Entries.Select(e => e.ToModel(allowIncompleteLocalEntry: true)).ToList();
-            }
-            catch (Exception ex)
-            {
-                 throw new InvalidDataException("Die Authenticator-Datei ist beschädigt.", ex);
-            }
+            var state = VaultStateCodec.Read(bytes, Kind, out var migrated, allowIncompleteTotp: true);
+            if (generation != _encryptionService.LockGeneration) throw new OperationCanceledException();
+            if (maintain && (state.Prune(DateTimeOffset.UtcNow) || migrated))
+                await WriteStateInternalAsync(state, token).ConfigureAwait(false);
+            return state;
         }
-        catch (Exception ex) when (ex is not InvalidDataException)
-        {
-            // Decryption failed (or File read error handled above)
-            throw new InvalidDataException("Fehler beim Entschlüsseln oder Lesen der Authenticator-Daten.", ex);
-        }
-        finally
-        {
-            if (decryptedBytes is not null)
-            {
-                // Sensible Daten aus dem Speicher löschen
-                Array.Clear(decryptedBytes);
-            }
-        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task SaveEntriesInternalAsync(List<TotpEntry> entries, CancellationToken cancellationToken)
+    private Task SaveEntriesInternalAsync(VaultState state, List<TotpEntry> entries, CancellationToken token)
     {
-        var dtos = entries.Select(TotpEntryDto.FromModel).ToList();
-        var snapshot = new TotpSnapshotDto
-        {
-            Entries = dtos,
-            ExportedAt = DateTimeOffset.UtcNow
-        };
+        state.UpdateTotp(entries.Select(TotpEntryDto.FromModel));
+        return WriteStateInternalAsync(state, token);
+    }
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
-        byte[] encryptedBytes;
-        try
+    private async Task WriteStateInternalAsync(VaultState state, CancellationToken token)
+    {
+        EnsureUnlocked();
+        var generation = _encryptionService.LockGeneration;
+        var bytes = VaultStateCodec.Write(state, allowIncompleteTotp: true);
+        byte[] encrypted;
+        try { encrypted = _encryptionService.Encrypt(bytes); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+        token.ThrowIfCancellationRequested();
+        if (generation != _encryptionService.LockGeneration) throw new OperationCanceledException();
+        Directory.CreateDirectory(Path.GetDirectoryName(_totpFilePath)!);
+        await SyncTransaction.WriteAsync(_totpFilePath, encrypted, token).ConfigureAwait(false);
+        var entries = Materialize(state);
+        await TotpDeletionIndex.UpdateAsync(_encryptionService.SecureFiles, entries, encrypted).ConfigureAwait(false);
+        SyncTransaction.AfterCommit(() =>
         {
-            encryptedBytes = _encryptionService.Encrypt(bytes);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(_totpFilePath)!);
-            await AtomicFile.WriteAsync(_totpFilePath, encryptedBytes, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            // Plain-Text JSON-Bytes aus dem Speicher löschen
-            Array.Clear(bytes);
-        }
-        SnapshotSaved?.Invoke(entries.AsReadOnly());
-        await TotpDeletionIndex.UpdateAsync(_encryptionService.SecureFiles, entries, encryptedBytes).ConfigureAwait(false);
+            try { SnapshotSaved?.Invoke(entries.AsReadOnly()); }
+            finally
+            {
+                foreach (var entry in entries)
+                    if (entry.Secret != null) CryptographicOperations.ZeroMemory(entry.Secret);
+            }
+        });
     }
 
     /// <summary>
@@ -498,18 +511,8 @@ public class TotpService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                // 1. Klardaten auslesen
-                var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                var dtos = entries.Select(TotpEntryDto.FromModel).ToList();
-
-                var snapshot = new TotpSnapshotDto
-                {
-                    Entries = dtos,
-                    ExportedAt = DateTimeOffset.UtcNow
-                };
-
-                var plainBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, _jsonOptions);
-
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var plainBytes = VaultStateCodec.Write(state);
                 try
                 {
                     // 2. Mit Datei-Passwort verschlüsseln (neue Salt/Key für Export)
@@ -583,6 +586,7 @@ public class TotpService
                       ?? throw new InvalidOperationException("Ungültiges Export-Format.");
 
             var validated = BackupInput.Validate(dto);
+            var legacySource = SHA256.HashData(validated.Cipher);
             var key = DeriveKey(filePassword, validated.Salt, dto.Iterations);
             byte[] plainBytes;
             try
@@ -600,25 +604,8 @@ public class TotpService
 
             try
             {
-                // 3. Klardaten in Tresor einfügen
-                var snapshot = JsonSerializer.Deserialize<TotpSnapshotDto>(plainBytes, _jsonOptions)
-                              ?? throw new InvalidOperationException("Ungültiges Snapshot-Format.");
-
-                var entries = snapshot.Entries.Select(e => e.ToModel()).ToList();
-
-                await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-                    var result = _vaultMergeService.MergeEntries(existingEntries, entries);
-                    await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _syncLock.Release();
-                }
-
-                EntriesChanged?.Invoke(this, EventArgs.Empty);
+                var incoming = VaultStateCodec.Read(plainBytes, Kind, out _, legacySource: legacySource);
+                await _states.ImportAsync(incoming, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -689,7 +676,7 @@ public class TotpService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                return await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                return Materialize(await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false));
             }
             finally
             {
@@ -715,10 +702,11 @@ public class TotpService
             await _syncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var existingEntries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+                var state = await LoadStateInternalAsync(cancellationToken).ConfigureAwait(false);
+                var existingEntries = Materialize(state);
                 var result = _vaultMergeService.MergeEntries(existingEntries, incomingEntries);
 
-                await SaveEntriesInternalAsync(result.MergedEntries, cancellationToken).ConfigureAwait(false);
+                await SaveEntriesInternalAsync(state, result.MergedEntries, cancellationToken).ConfigureAwait(false);
                 return result;
             }
             finally
@@ -744,13 +732,21 @@ public class TotpService
             EnsureUnlocked();
 
             var json = await BackupInput.ReadJsonAsync(backupStream, cancellationToken).ConfigureAwait(false);
-            var backup = JsonSerializer.Deserialize<Models.AuthenticatorBackupDto>(json, _jsonOptions)
-                         ?? throw new InvalidOperationException("Ungültiges Backup-Format.");
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("entries", out var items) ||
+                items.ValueKind != JsonValueKind.Array || root.EnumerateObject().Select(x => x.Name).Distinct().Count() != root.EnumerateObject().Count())
+                throw new InvalidDataException("Ungültige Authenticator-Sicherung.");
 
-            var incomingEntries = backup.Entries.Select(dto => dto.ToModel()).ToList();
-            await MergeEntriesAsync(incomingEntries, cancellationToken).ConfigureAwait(false);
-
-            EntriesChanged?.Invoke(this, EventArgs.Empty);
+            var backup = root.Deserialize<AuthenticatorBackupDto>(new JsonSerializerOptions(_jsonOptions)
+            {
+                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+            });
+            if (backup is not { Version: 1, Entries: not null } || backup.Entries.Any(e => e == null))
+                throw new InvalidDataException("Die Authenticator-Sicherung hat ein unbekanntes Format.");
+            foreach (var entry in backup.Entries) _ = entry.ToModel();
+            var incoming = VaultState.FromTotp(backup.Entries);
+            await _states.ImportAsync(incoming, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -768,9 +764,9 @@ public class TotpService
             try
             {
                 // Delete TOTP data file
-                if (File.Exists(_totpFilePath))
+                if (SyncTransaction.Exists(_totpFilePath))
                 {
-                    File.Delete(_totpFilePath);
+                    SyncTransaction.Delete(_totpFilePath);
                 }
 
                 // Reset encryption service (clears password and key file)

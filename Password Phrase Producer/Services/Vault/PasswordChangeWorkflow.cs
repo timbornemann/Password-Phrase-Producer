@@ -2,7 +2,7 @@ using Password_Phrase_Producer.Models;
 
 namespace Password_Phrase_Producer.Services.Vault;
 
-public enum PasswordChangeAction { Confirm, Discard, ClearPrevious }
+public enum PasswordChangeAction { Confirm, Discard }
 
 /// <summary>Pure password transitions; persistence and revision checks belong to the vault service.</summary>
 public static class PasswordChangeWorkflow
@@ -12,6 +12,7 @@ public static class PasswordChangeWorkflow
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrEmpty(candidate);
         var result = entry.Clone();
+        result.PreviousPassword = string.Empty;
         if (string.IsNullOrEmpty(entry.Password))
         {
             result.Password = candidate;
@@ -34,20 +35,17 @@ public static class PasswordChangeWorkflow
     public static PasswordVaultEntry Apply(PasswordVaultEntry entry, PasswordChangeAction action)
     {
         var result = entry.Clone();
+        result.PreviousPassword = string.Empty;
         switch (action)
         {
             case PasswordChangeAction.Confirm:
                 if (string.IsNullOrEmpty(entry.PendingPassword))
                     throw new InvalidOperationException("Es ist kein Passwortwechsel vorgemerkt.");
-                result.PreviousPassword = entry.Password;
                 result.Password = entry.PendingPassword;
                 result.PendingPassword = string.Empty;
                 break;
             case PasswordChangeAction.Discard:
                 result.PendingPassword = string.Empty;
-                break;
-            case PasswordChangeAction.ClearPrevious:
-                result.PreviousPassword = string.Empty;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(action));
