@@ -369,13 +369,18 @@ public class TotpEncryptionService
         }
     }
 
-    public async Task<bool> UnlockWithBiometricsAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> UnlockWithBiometricsAsync(CancellationToken cancellationToken = default) =>
+        await UnlockWithBiometricsDetailedAsync(cancellationToken).ConfigureAwait(false) is null;
+
+    public async Task<BiometricAuthOutcome?> UnlockWithBiometricsDetailedAsync(CancellationToken cancellationToken = default)
     {
         var generation = LockGeneration;
-        var accepted = await _attemptGate.RunBiometricAsync(ProtectedAccess.Authenticator,
+        var outcome = await _attemptGate.RunBiometricDetailedAsync(ProtectedAccess.Authenticator,
             () => UnlockWithBiometricsCoreAsync(generation, cancellationToken)).ConfigureAwait(false);
-        if (accepted && generation == LockGeneration) await MaintainSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        return accepted && generation == LockGeneration;
+        if (outcome is not null) return outcome;
+        if (generation != LockGeneration) return BiometricAuthOutcome.Cancelled;
+        await MaintainSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        return generation == LockGeneration ? null : BiometricAuthOutcome.Cancelled;
     }
 
     // Run after releasing the attempt gate. A scoped link read can hold the snapshot lock while waiting for it.
@@ -393,18 +398,30 @@ public class TotpEncryptionService
     private async Task<bool> UnlockWithBiometricsCoreAsync(long generation, CancellationToken cancellationToken,
         LinkSnapshot? snapshot = null)
     {
-        if (generation != LockGeneration || cancellationToken.IsCancellationRequested) return false;
+        void CheckRequest()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) throw new OperationCanceledException();
+        }
+
+        CheckRequest();
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
         try
         {
             if (!await HasPasswordAsync().ConfigureAwait(false)) return false;
             var stored = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
-            if (!TotpBiometricKeyRecord.TryParse(stored, out var record) || record is null) return false;
+            if (stored is null) return false;
+            if (!TotpBiometricKeyRecord.TryParse(stored, out var record) || record is null)
+                throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                    "Der gespeicherte Biometrieschlüssel ist beschädigt.");
 
             var keyFile = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken).ConfigureAwait(false);
             snapshot?.TemporaryBuffers.Add(keyFile);
-            if (!record.MatchesKeyFile(keyFile) || generation != LockGeneration || cancellationToken.IsCancellationRequested)
-                return false;
+            CheckRequest();
+            if (keyFile.Length == 0) return false;
+            if (!record.MatchesKeyFile(keyFile))
+                throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                    "Der Biometrieschlüssel passt nicht mehr zur Authenticator-Schlüsseldatei.");
 
             byte[]? key = null;
             try
@@ -413,13 +430,16 @@ public class TotpEncryptionService
                 snapshot?.TemporaryBuffers.Add(encryptedKey);
                 key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken)
                     .ConfigureAwait(false);
-                if (!record.MatchesMasterKey(key)) return false;
+                CheckRequest();
+                if (!record.MatchesMasterKey(key))
+                    throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                        "Der biometrisch entschlüsselte Schlüssel passt nicht zum Authenticator.");
                 await VerifyDataFileAsync(key, cancellationToken, snapshot).ConfigureAwait(false);
                 if (snapshot is not null) return true;
 
                 lock (_keyStateLock)
                 {
-                    if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
+                    CheckRequest();
                     if (_unlockedKey is not null) CryptographicOperations.ZeroMemory(_unlockedKey);
                     _unlockedKey = key;
                     key = null;
@@ -427,15 +447,9 @@ public class TotpEncryptionService
                     return true;
                 }
             }
-            catch (BiometricAuthenticationException)
+            catch (BiometricAuthenticationException) when (generation != LockGeneration || cancellationToken.IsCancellationRequested)
             {
-                if (generation != LockGeneration || cancellationToken.IsCancellationRequested) return false;
-                throw;
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or CryptographicException or
-                                       InvalidOperationException or InvalidDataException or FormatException)
-            {
-                return false;
+                throw new OperationCanceledException();
             }
             finally
             {
@@ -479,7 +493,9 @@ public class TotpEncryptionService
                 var keyFile = await _secureFileService.ReadAllBytesAsync(_keyFilePath, cancellationToken).ConfigureAwait(false);
                 if (keyFile.Length == 0)
                     throw new InvalidDataException("Der Authenticator-Schlüssel fehlt.");
+                cancellationToken.ThrowIfCancellationRequested();
                 var encrypted = await _biometricService.EncryptAsync(key, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 var record = TotpBiometricKeyRecord.Create(encrypted, keyFile, key);
                 EnsureStillUnlocked(key, generation);
                 CredentialsChanging?.Invoke();

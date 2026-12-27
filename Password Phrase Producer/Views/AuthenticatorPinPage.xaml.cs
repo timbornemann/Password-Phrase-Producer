@@ -16,6 +16,7 @@ public partial class AuthenticatorPinPage : ContentPage
     private bool _isPageActive;
     private bool _closing;
     private bool _hasAttemptedAutoBiometric;
+    private bool _needsBiometricRepair;
 
     public AuthenticatorPinPage(TotpEncryptionService encryptionService, IBiometricAuthenticationService biometricService,
         IUnlockAttemptGate attemptGate, IRecoveryQuestionsService recoveryQuestions)
@@ -58,9 +59,10 @@ public partial class AuthenticatorPinPage : ContentPage
                 System.Diagnostics.Debug.WriteLine($"[Authenticator] Biometrie nicht verfügbar: {ex.GetType().Name}");
             }
             if (!_isPageActive) return;
-            BiometricSetupRow.IsVisible = canUseBiometrics && !hasBiometricKey;
-            BiometricUnlockButton.IsVisible = canUseBiometrics && hasBiometricKey;
+            BiometricSetupRow.IsVisible = canUseBiometrics && (!hasBiometricKey || _needsBiometricRepair);
+            BiometricUnlockButton.IsVisible = hasBiometricKey && !_needsBiometricRepair;
             UpdateUiState();
+            if (canUseBiometrics && _needsBiometricRepair) ShowBiometricRepair();
             await RefreshLockoutAsync();
             if (!_isPageActive) return;
             _lockoutTimer?.Stop();
@@ -69,7 +71,7 @@ public partial class AuthenticatorPinPage : ContentPage
             _lockoutTimer.Tick += async (_, _) => await RefreshLockoutAsync();
             _lockoutTimer.Start();
 
-            if (_isPageActive && !_isSetupMode && hasBiometricKey && BiometricUnlockButton.IsEnabled &&
+            if (_isPageActive && !_isSetupMode && BiometricUnlockButton.IsVisible && BiometricUnlockButton.IsEnabled &&
                 !_hasAttemptedAutoBiometric)
             {
                 _hasAttemptedAutoBiometric = true;
@@ -243,6 +245,7 @@ public partial class AuthenticatorPinPage : ContentPage
                 _isBusy = true;
                 UnlockButton.IsEnabled = false;
                 BiometricUnlockButton.IsEnabled = false;
+                BiometricSetupSwitch.IsEnabled = false;
                 UnlockButton.Text = "Entsperre...";
                 
                 var success = await _encryptionService.UnlockWithPasswordAsync(password);
@@ -270,6 +273,7 @@ public partial class AuthenticatorPinPage : ContentPage
             finally
             {
                 BiometricUnlockButton.IsEnabled = true;
+                BiometricSetupSwitch.IsEnabled = true;
                 _isBusy = false;
                 await RefreshLockoutAsync();
             }
@@ -278,16 +282,28 @@ public partial class AuthenticatorPinPage : ContentPage
 
     private async Task EnableBiometricsIfRequestedAsync()
     {
-        if (!BiometricSetupRow.IsVisible || !BiometricSetupSwitch.IsToggled) return;
+        if (!_isPageActive || _closing || !_encryptionService.IsUnlocked ||
+            !BiometricSetupRow.IsVisible || !BiometricSetupSwitch.IsToggled) return;
         try
         {
             await _encryptionService.SetBiometricUnlockAsync(true);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            // Password unlock is already valid. Make the optional setup failure visible.
-            await DisplayAlert("Biometrie nicht aktiviert", ex.Message, "OK");
+            if (_isPageActive && !_closing && _encryptionService.IsUnlocked)
+                await DisplayAlert("Biometrie nicht aktiviert",
+                    "Der Authenticator wurde mit deinem Passwort entsperrt. Du kannst die Biometrie später erneut einrichten.", "OK");
         }
+    }
+
+    private void ShowBiometricRepair()
+    {
+        _needsBiometricRepair = true;
+        BiometricUnlockButton.IsVisible = false;
+        BiometricSetupSwitch.IsToggled = false;
+        BiometricSetupLabel.Text = "Biometrie nach dem Entsperren neu einrichten";
+        BiometricSetupRow.IsVisible = true;
+        SubtitleLabel.Text = BiometricUnlockFeedback.Message(BiometricAuthOutcome.RequiresEnrollment, "Authenticator-Passwort");
     }
 
     private async void OnBiometricUnlockClicked(object sender, EventArgs e)
@@ -301,10 +317,14 @@ public partial class AuthenticatorPinPage : ContentPage
             _isBusy = true;
             UnlockButton.IsEnabled = false;
             BiometricUnlockButton.IsEnabled = false;
-            if (await _encryptionService.UnlockWithBiometricsAsync())
+            var outcome = await _encryptionService.UnlockWithBiometricsDetailedAsync();
+            if (!_isPageActive || _closing) return;
+            if (outcome is null)
                 await FinishUnlockAsync();
+            else if (outcome == BiometricAuthOutcome.RequiresEnrollment)
+                ShowBiometricRepair();
             else
-                ShowError("Biometrische Entsperrung fehlgeschlagen. Verwende dein Passwort.");
+                ShowError(BiometricUnlockFeedback.Message(outcome.Value, "Authenticator-Passwort"));
         }
         catch (Exception ex)
         {

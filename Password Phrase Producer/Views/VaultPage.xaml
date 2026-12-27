@@ -670,17 +670,33 @@
                     </VerticalStackLayout>
 
                     <VerticalStackLayout Spacing="8">
+                        <Label IsVisible="{Binding NeedsBiometricRepair}"
+                            Text="Die bisherige Biometrie-Freigabe ist ungültig. Aktiviere den Schalter vor dem Entsperren, wenn du sie mit deinem Master-Passwort neu einrichten möchtest. Eine bestehende biometrische Autofill-Freigabe musst du danach erneuern."
+                            FontSize="13"
+                            TextColor="{StaticResource TextSecondary}" />
                         <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding CanUseBiometric}">
                             <Switch
                                 Grid.Column="0"
-                                IsToggled="{Binding EnableBiometric}" />
+                                IsToggled="{Binding EnableBiometric}">
+                                <Switch.Triggers>
+                                    <DataTrigger TargetType="Switch" Binding="{Binding IsBusy}" Value="True">
+                                        <Setter Property="IsEnabled" Value="False" />
+                                    </DataTrigger>
+                                </Switch.Triggers>
+                            </Switch>
                             <Label
                                 Grid.Column="1"
                                 Text="Biometrisch entsperren"
                                 FontSize="12"
                                 TextColor="{StaticResource TextSecondary}"
                                 Margin="10,0,0,0"
-                                VerticalOptions="Center" />
+                                VerticalOptions="Center">
+                                <Label.Triggers>
+                                    <DataTrigger TargetType="Label" Binding="{Binding NeedsBiometricRepair}" Value="True">
+                                        <Setter Property="Text" Value="Biometrie neu einrichten" />
+                                    </DataTrigger>
+                                </Label.Triggers>
+                            </Label>
                         </Grid>
 
                         <Button x:Name="UnlockButton"
@@ -701,7 +717,7 @@
                             TextColor="{StaticResource TextSecondary}"
                             BorderColor="{StaticResource BrandPrimary}"
                             BorderWidth="1"
-                            IsVisible="{Binding CanUseBiometric}" />
+                            IsVisible="{Binding IsBiometricConfigured}" />
                         <Label x:Name="AttemptStatusLabel" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
                         <Button x:Name="RecoveryButton" Text="Sicherheitsfragen beantworten"
                                 Clicked="OnRecoveryClicked" IsVisible="False" />

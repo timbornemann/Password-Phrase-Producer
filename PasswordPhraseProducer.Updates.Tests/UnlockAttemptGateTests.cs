@@ -79,6 +79,32 @@ public sealed class UnlockAttemptGateTests
     }
 
     [Fact]
+    public async Task DetailedBiometricsPreservesFailureAndLockoutAcrossQueuedRequests()
+    {
+        var gate = NewGate(new FakeClock());
+        const ProtectedAccess vault = ProtectedAccess.DataVault;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = gate.RunBiometricDetailedAsync(vault, async () =>
+        {
+            await release.Task;
+            throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment, "invalidated");
+        });
+        var subsequent = gate.RunBiometricDetailedAsync(vault, () => throw new OperationCanceledException());
+        release.SetResult();
+        Assert.Equal(BiometricAuthOutcome.RequiresEnrollment, await pending);
+        Assert.Equal(BiometricAuthOutcome.Cancelled, await subsequent);
+        Assert.Equal(BiometricAuthOutcome.Unavailable, await gate.RunBiometricDetailedAsync(vault, () => Task.FromResult(false)));
+        Assert.Equal(4, (await gate.GetStatusAsync(vault)).PasswordAttemptsRemaining);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(BiometricAuthOutcome.Rejected, await gate.RunBiometricDetailedAsync(vault,
+                () => throw new BiometricAuthenticationException(BiometricAuthOutcome.Rejected, "rejected")));
+        Assert.Equal(BiometricAuthOutcome.LockedOut, await gate.RunBiometricDetailedAsync(vault,
+            () => throw new InvalidOperationException("The locked prompt must never run.")));
+        Assert.Equal(2, (await gate.GetStatusAsync(vault)).PasswordAttemptsRemaining);
+        Assert.Null(await gate.RunBiometricDetailedAsync(ProtectedAccess.Authenticator, () => Task.FromResult(true)));
+    }
+
+    [Fact]
     public async Task RestartAndParallelCallsCannotGainExtraAttempts()
     {
         var store = new MemoryStore();

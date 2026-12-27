@@ -152,8 +152,11 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             {
                 if (cancellationToken.IsCancellationRequested) return true;
                 var fragmentActivity = host ?? MainActivity.Current;
+                // A MAUI modal owns the focused window while its host Activity
+                // remains resumed. Requiring focus on the underlying window
+                // would block the Authenticator and other modal unlock screens.
                 if (fragmentActivity is null || fragmentActivity.IsFinishing || fragmentActivity.IsDestroyed ||
-                    !fragmentActivity.HasWindowFocus || fragmentActivity.SupportFragmentManager.IsStateSaved ||
+                    fragmentActivity.SupportFragmentManager.IsStateSaved ||
                     fragmentActivity.Lifecycle.CurrentState != AndroidX.Lifecycle.Lifecycle.State.Resumed)
                     return false;
 

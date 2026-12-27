@@ -56,6 +56,7 @@ public class DataVaultService : ISyncVault
     private readonly object _keyStateLock = new();
     private long _lockGeneration;
     private byte[]? _encryptionKey;
+    private string? _rejectedBiometricWrapper;
     private PasswordMetadata? _activePasswordMetadata;
 
     public DataVaultService(
@@ -87,12 +88,8 @@ public class DataVaultService : ISyncVault
     public async Task<bool> HasBiometricKeyAsync(CancellationToken cancellationToken = default)
     {
         var stored = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(stored))
-        {
-            return true;
-        }
-
-        return false;
+        lock (_keyStateLock)
+            return !string.IsNullOrEmpty(stored) && stored != _rejectedBiometricWrapper;
     }
 
     public void Lock()
@@ -143,10 +140,9 @@ public class DataVaultService : ISyncVault
             {
                 UpdateStoredEntryCount(0);
                 await _attemptGate.ResetAsync(ProtectedAccess.DataVault).ConfigureAwait(false);
+                SecureStorage.Default.Remove(BiometricKeyStorageKey);
                 if (enableBiometrics)
                     await SetBiometricUnlockAsync(true, cancellationToken).ConfigureAwait(false);
-                else
-                    SecureStorage.Default.Remove(BiometricKeyStorageKey);
             }).ConfigureAwait(false);
         }
         catch
@@ -327,10 +323,10 @@ public class DataVaultService : ISyncVault
                     await SecureStorage.Default.SetAsync(PasswordVerifierStorageKey, Convert.ToBase64String(newVerifier)).ConfigureAwait(false);
                     await SetStoredPbkdf2IterationsAsync(Pbkdf2Iterations).ConfigureAwait(false);
 
+                    // The previous wrapper belongs to a different master key.
+                    SecureStorage.Default.Remove(BiometricKeyStorageKey);
                     if (enableBiometrics && IsUnlocked)
                         await SetBiometricUnlockAsync(true, cancellationToken).ConfigureAwait(false);
-                    else
-                        SecureStorage.Default.Remove(BiometricKeyStorageKey);
                 }
                 finally
                 {
@@ -349,13 +345,17 @@ public class DataVaultService : ISyncVault
         }
     }
 
-    public async Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> TryUnlockWithStoredKeyAsync(CancellationToken cancellationToken = default) =>
+        await TryUnlockWithStoredKeyDetailedAsync(cancellationToken).ConfigureAwait(false) is null;
+
+    public async Task<BiometricAuthOutcome?> TryUnlockWithStoredKeyDetailedAsync(CancellationToken cancellationToken = default)
     {
-        long generation;
-        lock (_keyStateLock) generation = _lockGeneration;
-        var accepted = await _attemptGate.RunBiometricAsync(ProtectedAccess.DataVault,
+        var generation = LockGeneration;
+        var outcome = await _attemptGate.RunBiometricDetailedAsync(ProtectedAccess.DataVault,
             () => TryUnlockWithStoredKeyCoreAsync(generation, cancellationToken)).ConfigureAwait(false);
-        return await CompleteUnlockAsync(accepted, generation, cancellationToken).ConfigureAwait(false);
+        if (outcome is not null) return outcome;
+        return await CompleteUnlockAsync(true, generation, cancellationToken).ConfigureAwait(false)
+            ? null : BiometricAuthOutcome.Cancelled;
     }
 
     // Reset takes the editor lock before the attempt gate. Release the gate before migrating the snapshot.
@@ -377,91 +377,92 @@ public class DataVaultService : ISyncVault
 
     private async Task<bool> TryUnlockWithStoredKeyCoreAsync(long generation, CancellationToken cancellationToken)
     {
-        lock (_keyStateLock)
-            if (_lockGeneration != generation || cancellationToken.IsCancellationRequested) return false;
+        void CheckRequest()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (generation != LockGeneration) throw new OperationCanceledException();
+        }
+
+        CheckRequest();
         using var dataOperation = AppDataOperations.Shared.BeginOperation();
+        byte[]? key = null;
         try
         {
-            var storedKeyBase64 = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
-            var metadata = await GetPasswordMetadataAsync(cancellationToken).ConfigureAwait(false);
-
-            if (string.IsNullOrEmpty(storedKeyBase64) || string.IsNullOrEmpty(metadata.Verifier))
+            var stored = await SecureStorage.Default.GetAsync(BiometricKeyStorageKey).ConfigureAwait(false);
+            if (stored is null) return false;
+            lock (_keyStateLock)
+                if (stored == _rejectedBiometricWrapper)
+                    throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                        "Der Biometrieschlüssel passt nicht zum Tresor.");
+            byte[] encryptedKey;
+            try { encryptedKey = Convert.FromBase64String(stored); }
+            catch (FormatException)
             {
-
-                return false;
+                throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                    "Der gespeicherte Biometrieschlüssel ist beschädigt.");
             }
+            if (encryptedKey.Length < KeySizeBytes)
+                throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                    "Der gespeicherte Biometrieschlüssel ist unvollständig.");
 
-            byte[]? key = null;
-            var acceptedKey = false;
-            try
+            var metadata = await GetPasswordMetadataAsync(cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(metadata.Verifier)) return false;
+            var expectedVerifier = Convert.FromBase64String(metadata.Verifier);
+            if (expectedVerifier.Length != KeySizeBytes) return false;
+            CheckRequest();
+            key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken).ConfigureAwait(false);
+            CheckRequest();
+
+            if (key.Length != KeySizeBytes || !CryptographicOperations.FixedTimeEquals(expectedVerifier, CreateVerifier(key)))
             {
-                var encryptedKey = Convert.FromBase64String(storedKeyBase64);
-                key = await _biometricService.DecryptAsync(encryptedKey, cancellationToken).ConfigureAwait(false);
-                if (cancellationToken.IsCancellationRequested) return false;
-
-                var expectedVerifier = Convert.FromBase64String(metadata.Verifier);
-                var actualVerifier = CreateVerifier(key);
-
-                if (!CryptographicOperations.FixedTimeEquals(expectedVerifier, actualVerifier))
-                {
-                    SecureStorage.Default.Remove(BiometricKeyStorageKey);
-                    return false;
-                }
-
-                var vaultFile = await ReadVaultFileAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    if (vaultFile.Cipher.Length > 0)
-                        Array.Clear(DecryptWithKey(vaultFile.Cipher, key));
-                }
-                catch (CryptographicException)
-                {
-                    SecureStorage.Default.Remove(BiometricKeyStorageKey);
-                    return false;
-                }
-                if (vaultFile.RawContent.Length > 0 &&
-                    (vaultFile.PasswordSalt != metadata.Salt || vaultFile.PasswordVerifier != metadata.Verifier ||
-                     vaultFile.Pbkdf2Iterations != metadata.Iterations))
-                {
-                    var repaired = await CreateVaultFileContentAsync(vaultFile.Cipher, cancellationToken, metadata)
-                        .ConfigureAwait(false);
-                    await WriteVaultFileInternalAsync(repaired.RawContent, cancellationToken).ConfigureAwait(false);
-                }
-
+                // Stop offering this exact wrapper for the current session.
+                // A failed read or an interrupted prompt must never erase it.
                 lock (_keyStateLock)
                 {
-                    if (_lockGeneration != generation || cancellationToken.IsCancellationRequested)
-                    {
-                        return false;
-                    }
-                    if (_encryptionKey is not null) CryptographicOperations.ZeroMemory(_encryptionKey);
-                    _encryptionKey = key;
-                    key = null;
-                    acceptedKey = true;
-                    _activePasswordMetadata = metadata;
+                    CheckRequest();
+                    _rejectedBiometricWrapper = stored;
                 }
+                throw new BiometricAuthenticationException(BiometricAuthOutcome.RequiresEnrollment,
+                    "Der biometrisch entschlüsselte Schlüssel passt nicht zum Tresor.");
+            }
 
-                return true;
-            }
-            catch (UnauthorizedAccessException)
+            // A read or authentication failure after the verifier matched can
+            // also indicate a damaged file. Keep the existing wrapper intact.
+            var vaultFile = await ReadVaultFileAsync(cancellationToken).ConfigureAwait(false);
+            if (vaultFile.Cipher.Length > 0)
+                Array.Clear(DecryptWithKey(vaultFile.Cipher, key));
+            if (vaultFile.RawContent.Length > 0 &&
+                (vaultFile.PasswordSalt != metadata.Salt || vaultFile.PasswordVerifier != metadata.Verifier ||
+                 vaultFile.Pbkdf2Iterations != metadata.Iterations))
             {
-                if (acceptedKey) Lock();
-                throw;
+                CheckRequest();
+                var repaired = await CreateVaultFileContentAsync(vaultFile.Cipher, cancellationToken, metadata)
+                    .ConfigureAwait(false);
+                await WriteVaultFileInternalAsync(repaired.RawContent, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception)
+
+            lock (_keyStateLock)
             {
-                if (acceptedKey) Lock();
-                 return false;
+                CheckRequest();
+                if (_encryptionKey is not null) CryptographicOperations.ZeroMemory(_encryptionKey);
+                _encryptionKey = key;
+                key = null;
+                _activePasswordMetadata = metadata;
             }
-            finally
-            {
-                if (key is not null) CryptographicOperations.ZeroMemory(key);
-            }
+            return true;
+        }
+        catch (BiometricAuthenticationException) when (generation != LockGeneration || cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException();
         }
         catch
         {
             dataOperation.Failed();
             throw;
+        }
+        finally
+        {
+            if (key is not null) CryptographicOperations.ZeroMemory(key);
         }
     }
 
@@ -482,30 +483,29 @@ public class DataVaultService : ISyncVault
                 var key = GetUnlockedKey();
                 try
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var encrypted = await _biometricService.EncryptAsync(key, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (encrypted.Length < KeySizeBytes)
+                        throw new InvalidDataException("Der neue Biometrieschlüssel ist unvollständig.");
                     bool stillActive;
                     lock (_keyStateLock)
                         stillActive = _lockGeneration == generation && _encryptionKey is not null &&
                                       CryptographicOperations.FixedTimeEquals(_encryptionKey, key);
                     if (!stillActive)
-                    {
-                        SecureStorage.Default.Remove(BiometricKeyStorageKey);
                         throw new OperationCanceledException("Der Datentresor wurde während der Biometrie-Einrichtung gesperrt.");
-                    }
                     await SecureStorage.Default.SetAsync(BiometricKeyStorageKey, Convert.ToBase64String(encrypted)).ConfigureAwait(false);
                     lock (_keyStateLock)
+                    {
                         stillActive = _lockGeneration == generation && _encryptionKey is not null &&
                                       CryptographicOperations.FixedTimeEquals(_encryptionKey, key);
+                        if (stillActive) _rejectedBiometricWrapper = null;
+                    }
                     if (!stillActive)
                     {
                         SecureStorage.Default.Remove(BiometricKeyStorageKey);
                         throw new OperationCanceledException("Der Datentresor wurde während der Biometrie-Einrichtung gesperrt.");
                     }
-                }
-                catch
-                {
-                     SecureStorage.Default.Remove(BiometricKeyStorageKey);
-                     throw;
                 }
                 finally
                 {

@@ -166,16 +166,7 @@ public partial class AppLoginPage : ContentPage
         var repair = outcome == BiometricAuthOutcome.RequiresEnrollment;
         RepairPanel.IsVisible = repair;
         if (repair) BiometricButton.IsVisible = false;
-        BiometricHint.Text = outcome switch
-        {
-            BiometricAuthOutcome.RequiresEnrollment => "Die gespeicherte Biometrie-Freigabe ist ungültig. Entsperre die App mit deinem App-Passwort.",
-            BiometricAuthOutcome.Rejected => "Biometrie nicht erkannt. Du kannst dein App-Passwort verwenden.",
-            BiometricAuthOutcome.Cancelled => "Biometrie abgebrochen. Du kannst dein App-Passwort verwenden.",
-            BiometricAuthOutcome.LockedOut => "Das Gerät hat die Biometrie gesperrt. Verwende dein App-Passwort.",
-            BiometricAuthOutcome.TimedOut => "Zeit für die Biometrie abgelaufen. Versuche es erneut oder verwende dein App-Passwort.",
-            BiometricAuthOutcome.Interrupted => "Die Biometrie wurde unterbrochen. Versuche es erneut oder verwende dein App-Passwort.",
-            _ => "Biometrie derzeit nicht verfügbar. Verwende dein App-Passwort oder versuche es später erneut."
-        };
+        BiometricHint.Text = BiometricUnlockFeedback.Message(outcome, "App-Passwort");
         BiometricHint.IsVisible = true;
     }
 

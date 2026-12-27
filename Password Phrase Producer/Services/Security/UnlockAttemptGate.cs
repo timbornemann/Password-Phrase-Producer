@@ -46,6 +46,33 @@ public interface IUnlockAttemptGate
     Task ResetAsync(ProtectedAccess access);
 }
 
+public static class BiometricAttemptExtensions
+{
+    // Keep diagnostics scoped to a single operation. The gate must see the
+    // original exception to distinguish a rejected scan from a technical error.
+    public static async Task<BiometricAuthOutcome?> RunBiometricDetailedAsync(
+        this IUnlockAttemptGate gate, ProtectedAccess access, Func<Task<bool>> verify)
+    {
+        var outcome = BiometricAuthOutcome.LockedOut;
+        var accepted = await gate.RunBiometricAsync(access, async () =>
+        {
+            outcome = BiometricAuthOutcome.Unavailable;
+            try { return await verify().ConfigureAwait(false); }
+            catch (BiometricAuthenticationException ex)
+            {
+                outcome = ex.Outcome;
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                outcome = BiometricAuthOutcome.Cancelled;
+                throw;
+            }
+        }).ConfigureAwait(false);
+        return accepted ? null : outcome;
+    }
+}
+
 /// <summary>
 /// Serializes all credential checks for one protection domain. The attempt is
 /// persisted before verification, so terminating the process cannot replay it.

@@ -33,6 +33,7 @@ public class VaultPageViewModel : INotifyPropertyChanged
     private bool _isNewVault;
     private bool _canUseBiometric;
     private bool _isBiometricConfigured;
+    private bool _needsBiometricRepair;
     private bool _enableBiometric;
     private string _password = string.Empty;
     private string _confirmPassword = string.Empty;
@@ -174,6 +175,15 @@ public class VaultPageViewModel : INotifyPropertyChanged
         set => SetProperty(ref _enableBiometric, value);
     }
 
+    public bool NeedsBiometricRepair
+    {
+        get => _needsBiometricRepair;
+        private set => SetProperty(ref _needsBiometricRepair, value);
+    }
+
+    private bool IsCurrent(long generation) =>
+        _isListening && generation == Interlocked.Read(ref _lifecycleGeneration);
+
     public string Password
     {
         get => _password;
@@ -255,6 +265,8 @@ public class VaultPageViewModel : INotifyPropertyChanged
         _pendingRefreshGeneration = null;
         IsUnlocked = false;
         _hasAttemptedAutoBiometric = false;
+        EnableBiometric = IsBiometricConfigured;
+        if (!_isListening) NeedsBiometricRepair = false;
         Password = string.Empty;
         ConfirmPassword = string.Empty;
         _searchQuery = string.Empty;
@@ -409,8 +421,9 @@ public class VaultPageViewModel : INotifyPropertyChanged
         IsUnlocked = _vaultService.IsUnlocked;
         IsNewVault = !configured;
         CanUseBiometric = available;
-        IsBiometricConfigured = enrolled;
-        EnableBiometric = enrolled;
+        if (!enrolled || IsUnlocked) NeedsBiometricRepair = false;
+        IsBiometricConfigured = enrolled && !NeedsBiometricRepair;
+        if (!NeedsBiometricRepair) EnableBiometric = IsBiometricConfigured;
         UnlockError = null;
 
         if (!IsUnlocked)
@@ -430,20 +443,22 @@ public class VaultPageViewModel : INotifyPropertyChanged
             if (CanUseBiometric && IsBiometricConfigured && !_hasAttemptedAutoBiometric &&
                 (await _attemptGate.GetStatusAsync(ProtectedAccess.PasswordVault)).CanUseBiometrics)
             {
-                if (!_isListening || generation != Interlocked.Read(ref _lifecycleGeneration)) return;
-                _hasAttemptedAutoBiometric = true;
-                await UnlockWithBiometricAsync(cancellationToken).ConfigureAwait(false);
+                if (!IsCurrent(generation) || _hasAttemptedAutoBiometric || !string.IsNullOrEmpty(Password)) return;
+                await UnlockWithBiometricAsync(cancellationToken);
             }
         }
     }
 
     private async Task UnlockAsync(CancellationToken cancellationToken = default)
     {
-        if (IsBusy)
+        if (IsBusy || !_isListening || IsUnlocked)
         {
             return;
         }
 
+        var generation = Interlocked.Read(ref _lifecycleGeneration);
+        var enableBiometric = EnableBiometric;
+        var changeBiometrics = CanUseBiometric && (IsNewVault ? enableBiometric : enableBiometric != IsBiometricConfigured);
         try
         {
             IsBusy = true;
@@ -456,6 +471,7 @@ public class VaultPageViewModel : INotifyPropertyChanged
                 return;
             }
 
+            _hasAttemptedAutoBiometric = true;
             if (IsNewVault)
             {
                 if (!string.Equals(Password, ConfirmPassword, StringComparison.Ordinal))
@@ -465,53 +481,45 @@ public class VaultPageViewModel : INotifyPropertyChanged
                 }
 
                 await _vaultService.SetMasterPasswordAsync(Password, false, cancellationToken);
+                if (!IsCurrent(generation)) return;
                 IsBiometricConfigured = false;
-                if (EnableBiometric && CanUseBiometric)
-                {
-                    try
-                    {
-                        await _vaultService.SetBiometricUnlockAsync(true, cancellationToken);
-                        IsBiometricConfigured = true;
-                    }
-                    catch
-                    {
-                        biometricFailure = true;
-                        EnableBiometric = false;
-                    }
-                }
-                await OnUnlockedAsync(cancellationToken);
             }
             else
             {
                 var unlocked = await _vaultService.UnlockAsync(Password, cancellationToken);
+                if (!IsCurrent(generation)) return;
                 if (!unlocked)
                 {
                     UnlockError = "Das eingegebene Passwort ist ungültig.";
                     return;
                 }
-
-                if (CanUseBiometric && EnableBiometric != IsBiometricConfigured)
-                {
-                    try
-                    {
-                        await _vaultService.SetBiometricUnlockAsync(EnableBiometric, cancellationToken);
-                        IsBiometricConfigured = EnableBiometric;
-                    }
-                    catch
-                    {
-                        biometricFailure = true;
-                        IsBiometricConfigured = await _vaultService.HasBiometricKeyAsync(cancellationToken);
-                        EnableBiometric = IsBiometricConfigured;
-                    }
-                }
-
-                await OnUnlockedAsync(cancellationToken);
             }
-            if (biometricFailure)
+
+            Password = ConfirmPassword = string.Empty;
+            if (changeBiometrics)
+            {
+                try
+                {
+                    await _vaultService.SetBiometricUnlockAsync(enableBiometric, cancellationToken);
+                    if (!IsCurrent(generation)) return;
+                    IsBiometricConfigured = EnableBiometric = enableBiometric;
+                }
+                catch
+                {
+                    if (!IsCurrent(generation)) return;
+                    // The password already unlocked the vault. Do not retry it
+                    // or require another storage read when enrollment is cancelled.
+                    biometricFailure = true;
+                    EnableBiometric = IsBiometricConfigured;
+                }
+            }
+            await OnUnlockedAsync(cancellationToken);
+            if (biometricFailure && IsCurrent(generation) && HasActiveSession)
                 await ToastService.ShowAsync("Biometrie konnte nicht geändert werden. Verwende dein Passwort.");
         }
         catch (Exception ex)
         {
+            if (!IsCurrent(generation)) return;
             if (_vaultService.IsUnlocked) _vaultService.Lock();
             Debug.WriteLine($"Entsperren fehlgeschlagen: {ex.GetType().Name}");
             UnlockError = "Der Tresor konnte nicht geöffnet werden. Bitte versuche es erneut.";
@@ -525,25 +533,32 @@ public class VaultPageViewModel : INotifyPropertyChanged
 
     private async Task UnlockWithBiometricAsync(CancellationToken cancellationToken = default)
     {
-        if (IsBusy || !CanUseBiometric || !IsBiometricConfigured)
+        if (IsBusy || !_isListening || IsUnlocked || !CanUseBiometric || !IsBiometricConfigured)
         {
             return;
         }
 
+        var generation = Interlocked.Read(ref _lifecycleGeneration);
+        _hasAttemptedAutoBiometric = true;
         try
         {
             IsBusy = true;
             UnlockError = null;
 
-            // Authentication is now handled within TryUnlockWithStoredKeyAsync (Decryption requires auth)
-            var unlocked = await _vaultService.TryUnlockWithStoredKeyAsync(cancellationToken);
-            if (!unlocked)
+            var outcome = await _vaultService.TryUnlockWithStoredKeyDetailedAsync(cancellationToken);
+            if (!IsCurrent(generation)) return;
+            if (outcome == BiometricAuthOutcome.RequiresEnrollment)
             {
-                var status = await _attemptGate.GetStatusAsync(ProtectedAccess.PasswordVault);
-                UnlockError = status.IsLocked ? "Der Tresor ist vorübergehend gesperrt." :
-                    !status.CanUseBiometrics ? "Biometrie ist vorübergehend gesperrt. Bitte gib dein Passwort ein." :
-                    "Biometrische Entsperrung fehlgeschlagen. Bitte gib dein Passwort ein.";
-                IsBiometricConfigured = await _vaultService.HasBiometricKeyAsync(cancellationToken);
+                // Treat the unusable key as unconfigured only in the UI. Leaving
+                // the switch off must not write or delete an existing wrapper.
+                NeedsBiometricRepair = true;
+                IsBiometricConfigured = false;
+                EnableBiometric = false;
+                return;
+            }
+            if (outcome.HasValue)
+            {
+                UnlockError = BiometricUnlockFeedback.Message(outcome.Value);
                 return;
             }
 
@@ -551,15 +566,16 @@ public class VaultPageViewModel : INotifyPropertyChanged
             IsBiometricConfigured = true;
             await OnUnlockedAsync(cancellationToken);
         }
-        catch (UnauthorizedAccessException)
+        catch (OperationCanceledException)
         {
-            UnlockError = "Die biometrische Authentifizierung wurde abgebrochen.";
+            if (IsCurrent(generation)) UnlockError = BiometricUnlockFeedback.Message(BiometricAuthOutcome.Cancelled);
         }
         catch (Exception ex)
         {
+            if (!IsCurrent(generation)) return;
             if (_vaultService.IsUnlocked) _vaultService.Lock();
             Debug.WriteLine($"Biometrische Anmeldung fehlgeschlagen: {ex.GetType().Name}");
-            UnlockError = "Die biometrische Anmeldung ist nicht verfügbar. Bitte gib dein Passwort ein.";
+            UnlockError = BiometricUnlockFeedback.Message(BiometricAuthOutcome.Unavailable);
         }
         finally
         {
@@ -578,6 +594,7 @@ public class VaultPageViewModel : INotifyPropertyChanged
             return;
         }
         UnlockError = null;
+        NeedsBiometricRepair = false;
         IsUnlocked = true;
         IsNewVault = false;
         _hasAttemptedAutoBiometric = false;

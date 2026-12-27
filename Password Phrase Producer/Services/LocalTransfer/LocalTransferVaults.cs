@@ -21,7 +21,7 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
 {
     private sealed record Vault(ProtectedAccess Access, string Name, bool Configured,
         Func<bool> IsUnlocked, Action Lock, Func<Task<bool>> HasBiometricKey,
-        Func<string, CancellationToken, Task<bool>> Unlock, Func<CancellationToken, Task<bool>> UnlockBiometric,
+        Func<string, CancellationToken, Task<bool>> Unlock, Func<CancellationToken, Task<BiometricAuthOutcome?>> UnlockBiometric,
         Func<string, CancellationToken, Task> Create);
 
     private readonly List<Vault> _required = [];
@@ -42,19 +42,19 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
             _required.Add(new(ProtectedAccess.PasswordVault, "Passwort-Tresor",
                 await passwords.HasMasterPasswordAsync(token), () => passwords.IsUnlocked, passwords.Lock,
                 () => passwords.HasBiometricKeyAsync(token), passwords.UnlockAsync,
-                passwords.TryUnlockWithStoredKeyAsync,
+                passwords.TryUnlockWithStoredKeyDetailedAsync,
                 (password, ct) => passwords.SetMasterPasswordAsync(password, false, ct)));
         if (incoming?.DataVault != false && !data.IsUnlocked)
             _required.Add(new(ProtectedAccess.DataVault, "Datentresor",
                 await data.HasMasterPasswordAsync(token), () => data.IsUnlocked, data.Lock,
                 () => data.HasBiometricKeyAsync(token), data.UnlockAsync,
-                data.TryUnlockWithStoredKeyAsync,
+                data.TryUnlockWithStoredKeyDetailedAsync,
                 (password, ct) => data.SetMasterPasswordAsync(password, false, ct)));
         if (incoming?.Authenticator != false && !authenticator.IsUnlocked)
             _required.Add(new(ProtectedAccess.Authenticator, "Authenticator",
                 await authenticator.HasPasswordAsync(), () => authenticator.IsUnlocked, authenticator.Lock,
                 authenticator.HasBiometricKeyAsync, (password, _) => authenticator.UnlockWithPasswordAsync(password),
-                authenticator.UnlockWithBiometricsAsync, (password, _) => authenticator.SetupPasswordAsync(password)));
+                authenticator.UnlockWithBiometricsDetailedAsync, (password, _) => authenticator.SetupPasswordAsync(password)));
 
         if (incoming is null)
         {
@@ -99,21 +99,26 @@ internal sealed class LocalTransferVaults(PasswordVaultService passwords, DataVa
             var useBiometrics = input.UseBiometrics && allowBiometrics;
             progress.ShowBusy(useBiometrics ? "Warte auf Bestätigung …" : "Prüfe Passwort …");
             // Await the real operation even on cancellation so no late unlock can outlive Dispose.
+            var outcome = useBiometrics ? await vault.UnlockBiometric(token) : null;
             var unlocked = useBiometrics
-                ? await vault.UnlockBiometric(token)
+                ? outcome is null
                 : await Task.Run(() => vault.Unlock(input.Password!, token), token);
             token.ThrowIfCancellationRequested();
             if (unlocked && vault.IsUnlocked()) return;
 
             status = await attempts.GetStatusAsync(vault.Access);
-            // Verification may have discarded an obsolete device key.
+            // An obsolete key can only be renewed inside its vault. Keep this
+            // transfer on the same step, with the local password still available.
             if (useBiometrics)
-                hasBiometrics = status.CanUseBiometrics && await CanUseBiometricsAsync(vault, token);
+                hasBiometrics = outcome != BiometricAuthOutcome.RequiresEnrollment &&
+                    status.CanUseBiometrics && await CanUseBiometricsAsync(vault, token);
             var remaining = status.PasswordAttemptsRemaining == 1
                 ? "Noch ein Versuch."
                 : $"Noch {status.PasswordAttemptsRemaining} Versuche.";
             error = useBiometrics
-                ? $"Entsperrung nicht abgeschlossen. Du kannst dein Passwort verwenden. {remaining}"
+                ? outcome == BiometricAuthOutcome.RequiresEnrollment
+                    ? $"Die Biometrie-Freigabe ist ungültig. Verwende dein lokales Passwort. {remaining}"
+                    : $"Entsperrung nicht abgeschlossen. Du kannst dein Passwort verwenden. {remaining}"
                 : $"Passwort falsch. {remaining}";
         }
     }
