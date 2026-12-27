@@ -13,6 +13,47 @@ public sealed class AppLockLifecycleTests : IDisposable
     public AppLockLifecycleTests() => SecureStorage.Default.Clear();
     public void Dispose() => SecureStorage.Default.Clear();
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnlockWaitsForFinalCounterWriteAndStaysLockedWhenItFails(bool biometric)
+    {
+        var store = new DelayedAttemptStore();
+        var app = new AppLockService(_biometrics, new UnlockAttemptGate(store));
+        await app.SetupAsync(Password, true);
+        app.Lock();
+        store.WritesUntilFailure = 2;
+        var attempt = biometric ? app.UnlockWithBiometricsAsync() : app.UnlockAsync(Password);
+        await store.Writing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            Assert.False(app.IsUnlocked);
+            Assert.Throws<InvalidOperationException>(() => app.GetMasterKey());
+        }
+        finally { store.Release.TrySetResult(); }
+        await Assert.ThrowsAsync<IOException>(() => attempt);
+        Assert.False(app.IsUnlocked);
+        Assert.True(await app.UnlockAsync(Password));
+    }
+
+    private sealed class DelayedAttemptStore : IUnlockAttemptStore
+    {
+        public int WritesUntilFailure;
+        public TaskCompletionSource Writing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string?> ReadAsync(string key) => SecureStorage.Default.GetAsync(key);
+        public async Task WriteAsync(string key, string value)
+        {
+            if (--WritesUntilFailure == 0)
+            {
+                Writing.TrySetResult();
+                await Release.Task;
+                throw new IOException("Counter write failed");
+            }
+            await SecureStorage.Default.SetAsync(key, value);
+        }
+    }
+
     [Fact]
     public async Task LockInvalidatesQueuedChecksWithoutSpendingAttemptsOrPrompting()
     {

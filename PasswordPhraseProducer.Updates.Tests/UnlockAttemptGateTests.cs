@@ -67,10 +67,15 @@ public sealed class UnlockAttemptGateTests
     public async Task CancelledOrUnavailableBiometricDoesNotConsumeAttempt()
     {
         var gate = NewGate(new FakeClock());
-        foreach (var outcome in new[] { BiometricAuthOutcome.Cancelled, BiometricAuthOutcome.Unavailable })
+        foreach (var outcome in Enum.GetValues<BiometricAuthOutcome>().Where(o => o != BiometricAuthOutcome.Rejected))
+        {
             Assert.False(await gate.RunBiometricAsync(ProtectedAccess.App,
                 () => throw new BiometricAuthenticationException(outcome, "not a rejected scan")));
-        Assert.Equal(4, (await gate.GetStatusAsync(ProtectedAccess.App)).PasswordAttemptsRemaining);
+            var status = await gate.GetStatusAsync(ProtectedAccess.App);
+            Assert.Equal(4, status.PasswordAttemptsRemaining);
+            Assert.Equal(0, status.BiometricFailures);
+            Assert.True(status.CanUseBiometrics);
+        }
     }
 
     [Fact]

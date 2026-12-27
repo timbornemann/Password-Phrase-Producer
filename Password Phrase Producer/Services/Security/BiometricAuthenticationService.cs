@@ -9,9 +9,18 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 #if ANDROID
     private const string AndroidKeyStore = "AndroidKeyStore";
     private const string KeyAlias = "PasswordPhraseProducerBiometricKey";
+    private const string LogTag = "PPP.Biometry";
+    private static readonly object KeyInitialization = new();
 
     private static BiometricAuthenticationException Unavailable(string message) =>
         new(BiometricAuthOutcome.Unavailable, message);
+
+    private static BiometricAuthenticationException EnrollmentRequired(string reason)
+    {
+        Android.Util.Log.Warn(LogTag, reason);
+        return new(BiometricAuthOutcome.RequiresEnrollment,
+            "Die biometrische Freigabe muss neu eingerichtet werden.");
+    }
 
     public Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
@@ -43,7 +52,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
     public async Task<byte[]> EncryptAsync(byte[] data, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var cipher = GetCipher(Javax.Crypto.CipherMode.EncryptMode);
+        using var cipher = GetCipher(Javax.Crypto.CipherMode.EncryptMode);
         var outcome = await AuthenticateInternalAsync("Biometrie einrichten", cipher, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         
@@ -87,7 +96,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         const int ivLength = 16; // AES block size
         if (data.Length <= ivLength || data.Length % ivLength != 0)
         {
-            throw new ArgumentException("Invalid data length.");
+            throw EnrollmentRequired("invalid-wrapper");
         }
 
         var iv = new byte[ivLength];
@@ -96,7 +105,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         var cipherText = new byte[data.Length - ivLength];
         Buffer.BlockCopy(data, ivLength, cipherText, 0, cipherText.Length);
 
-        var cipher = GetCipher(Javax.Crypto.CipherMode.DecryptMode, iv);
+        using var cipher = GetCipher(Javax.Crypto.CipherMode.DecryptMode, iv);
         var outcome = await AuthenticateInternalAsync("Tresor entsperren", cipher, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -111,11 +120,16 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             return cipher.DoFinal(cipherText)
                 ?? throw Unavailable("Android returned no decrypted data.");
         }
-        catch (Java.Lang.Exception ex)
+        catch (Javax.Crypto.BadPaddingException)
         {
-            // Catch Java Cryptographic exceptions (BadPadding, etc.)
-            // Treat as Unauthorized/Invalid Key
-            throw new UnauthorizedAccessException("Decryption failed.", ex);
+            // A previous, permanently invalidated key may already have been
+            // replaced when a different vault was enrolled again.
+            throw EnrollmentRequired("wrapper-key-mismatch");
+        }
+        catch (Java.Lang.Exception)
+        {
+            Android.Util.Log.Warn(LogTag, "decrypt-failed");
+            throw Unavailable("Android konnte die biometrische Freigabe nicht abschließen.");
         }
     }
 
@@ -128,29 +142,23 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
             reason = "Authentifizierung erforderlich";
         }
 
-        var activity = host ?? Microsoft.Maui.ApplicationModel.Platform.CurrentActivity;
-        if (activity is null)
-        {
-            return BiometricAuthOutcome.Unavailable;
-        }
-
-        if (activity is not AndroidX.Fragment.App.FragmentActivity fragmentActivity)
-        {
-            return BiometricAuthOutcome.Unavailable;
-        }
-
+        // OnAppearing can run before OnResume or while the previous window is
+        // being replaced. AndroidX silently ignores prompts after state saving.
+        // Always keep an explicit Autofill host separate from the main window.
         var callback = new AndroidBiometricAuthCallback();
-        await Microsoft.Maui.ApplicationModel.MainThread.InvokeOnMainThreadAsync(() =>
+        try
         {
-            if (cancellationToken.IsCancellationRequested) return;
-            try 
+            bool TryStart()
             {
+                if (cancellationToken.IsCancellationRequested) return true;
+                var fragmentActivity = host ?? MainActivity.Current;
+                if (fragmentActivity is null || fragmentActivity.IsFinishing || fragmentActivity.IsDestroyed ||
+                    !fragmentActivity.HasWindowFocus || fragmentActivity.SupportFragmentManager.IsStateSaved ||
+                    fragmentActivity.Lifecycle.CurrentState != AndroidX.Lifecycle.Lifecycle.State.Resumed)
+                    return false;
+
                 var executor = AndroidX.Core.Content.ContextCompat.GetMainExecutor(fragmentActivity);
-                if (executor is null)
-                {
-                    callback.FailUnavailable();
-                    return;
-                }
+                if (executor is null) throw Unavailable("Android kann den Biometriedialog nicht starten.");
                 var prompt = new AndroidX.Biometric.BiometricPrompt(fragmentActivity, executor, callback);
                 callback.SetPrompt(prompt);
 
@@ -173,33 +181,80 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
                 {
                     prompt.Authenticate(promptInfo);
                 }
+                return true;
             }
-            catch (Exception)
+
+            var start = System.Diagnostics.Stopwatch.StartNew();
+            while (!await MainThread.InvokeOnMainThreadAsync(TryStart).ConfigureAwait(false))
             {
-                // Catch any binding/cast errors on the UI thread to prevent crash
-                callback.FailUnavailable();
+                if (start.Elapsed >= TimeSpan.FromSeconds(3))
+                {
+                    Android.Util.Log.Warn(LogTag, "window-not-ready");
+                    return BiometricAuthOutcome.Interrupted;
+                }
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
             }
-        });
-
-        using var registration = cancellationToken.Register(callback.Cancel);
-
-        try
-        {
-            return await callback.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Bound ignored/missing platform callbacks so the password field
+            // cannot remain blocked indefinitely.
+            return await callback.Task.WaitAsync(TimeSpan.FromSeconds(90), cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
+            await MainThread.InvokeOnMainThreadAsync(callback.Cancel).ConfigureAwait(false);
             return BiometricAuthOutcome.Cancelled;
+        }
+        catch (TimeoutException)
+        {
+            await MainThread.InvokeOnMainThreadAsync(callback.Cancel).ConfigureAwait(false);
+            return BiometricAuthOutcome.TimedOut;
         }
         catch (Exception)
         {
+            Android.Util.Log.Warn(LogTag, "prompt-start-failed");
+            await MainThread.InvokeOnMainThreadAsync(callback.Cancel).ConfigureAwait(false);
             return BiometricAuthOutcome.Unavailable;
         }
     }
 
-    private Javax.Crypto.Cipher GetCipher(Javax.Crypto.CipherMode mode, byte[]? iv = null)
+    private static Javax.Crypto.Cipher GetCipher(Javax.Crypto.CipherMode mode, byte[]? iv = null)
     {
-        var keyStore = Java.Security.KeyStore.GetInstance(AndroidKeyStore)
+        lock (KeyInitialization)
+        {
+            try
+            {
+                return InitializeCipher(mode, iv);
+            }
+            catch (Exception ex) when (IsPermanentlyInvalidated(ex))
+            {
+                // Never rotate on unlock. Only an authenticated enrollment may
+                // replace a key Android has definitively retired.
+                if (mode != Javax.Crypto.CipherMode.EncryptMode)
+                    throw EnrollmentRequired("key-invalidated");
+                GenerateKey();
+                return InitializeCipher(mode, iv);
+            }
+            catch (Java.Lang.Exception)
+            {
+                Android.Util.Log.Warn(LogTag, "keystore-unavailable");
+                throw Unavailable("Android kann den biometrischen Schlüssel derzeit nicht verwenden.");
+            }
+        }
+    }
+
+    private static bool IsPermanentlyInvalidated(Exception? error)
+    {
+        // JCA providers may wrap the original Android Keystore exception.
+        for (var depth = 0; error is not null && depth < 8; depth++)
+        {
+            if (error is Android.Security.Keystore.KeyPermanentlyInvalidatedException) return true;
+            error = (error as Java.Lang.Throwable)?.Cause ?? error.InnerException;
+        }
+        return false;
+    }
+
+    private static Javax.Crypto.Cipher InitializeCipher(Javax.Crypto.CipherMode mode, byte[]? iv)
+    {
+        using var keyStore = Java.Security.KeyStore.GetInstance(AndroidKeyStore)
             ?? throw Unavailable("Android KeyStore is unavailable.");
         keyStore.Load(null);
 
@@ -207,34 +262,39 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         {
             if (mode == Javax.Crypto.CipherMode.DecryptMode)
             {
-                 throw new InvalidOperationException("Key not found.");
+                throw EnrollmentRequired("key-missing");
             }
             GenerateKey();
         }
 
-        var key = keyStore.GetKey(KeyAlias, null)
+        using var key = keyStore.GetKey(KeyAlias, null)
             ?? throw Unavailable("The biometric key is unavailable.");
         var cipher = Javax.Crypto.Cipher.GetInstance("AES/CBC/PKCS7Padding")
             ?? throw Unavailable("The biometric cipher is unavailable.");
 
-        if (mode == Javax.Crypto.CipherMode.EncryptMode)
+        try
         {
-            cipher.Init(mode, key);
+            if (mode == Javax.Crypto.CipherMode.EncryptMode)
+                cipher.Init(mode, key);
+            else
+            {
+                using var ivSpec = new Javax.Crypto.Spec.IvParameterSpec(iv ?? throw new ArgumentNullException(nameof(iv)));
+                cipher.Init(mode, key, ivSpec);
+            }
+            return cipher;
         }
-        else
+        catch
         {
-            var ivSpec = new Javax.Crypto.Spec.IvParameterSpec(iv ?? throw new ArgumentNullException(nameof(iv)));
-            cipher.Init(mode, key, ivSpec);
+            cipher.Dispose();
+            throw;
         }
-
-        return cipher;
     }
 
-    private void GenerateKey()
+    private static void GenerateKey()
     {
         if (!OperatingSystem.IsAndroidVersionAtLeast(23))
             throw Unavailable("Android does not support biometric keys on this device.");
-        var keyGenerator = Javax.Crypto.KeyGenerator.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmAes, AndroidKeyStore)
+        using var keyGenerator = Javax.Crypto.KeyGenerator.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmAes, AndroidKeyStore)
             ?? throw Unavailable("The biometric key generator is unavailable.");
         var builder = new Android.Security.Keystore.KeyGenParameterSpec.Builder(KeyAlias, 
              Android.Security.Keystore.KeyStorePurpose.Encrypt | Android.Security.Keystore.KeyStorePurpose.Decrypt)
@@ -255,7 +315,7 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
         }
 
         keyGenerator.Init(builder.Build());
-        keyGenerator.GenerateKey();
+        using var key = keyGenerator.GenerateKey() ?? throw Unavailable("Android konnte keinen biometrischen Schlüssel erstellen.");
     }
 
 
@@ -274,19 +334,15 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
         public void Cancel()
         {
-            var prompt = _prompt;
-            if (prompt is null)
-            {
-                return;
-            }
-
-            Microsoft.Maui.ApplicationModel.MainThread.BeginInvokeOnMainThread(prompt.CancelAuthentication);
+            // Called on the UI thread before a new prompt can start.
+            if (_taskCompletionSource.TrySetResult(BiometricAuthOutcome.Cancelled))
+                CancelPrompt();
         }
 
-        public void FailUnavailable()
+        private void CancelPrompt()
         {
-            _taskCompletionSource.TrySetResult(BiometricAuthOutcome.Unavailable);
-            Cancel();
+            try { _prompt?.CancelAuthentication(); }
+            catch (Exception) { Android.Util.Log.Warn(LogTag, "prompt-already-detached"); }
         }
 
         public override void OnAuthenticationSucceeded(AndroidX.Biometric.BiometricPrompt.AuthenticationResult result)
@@ -298,28 +354,25 @@ public class BiometricAuthenticationService : IBiometricAuthenticationService
 
         public override void OnAuthenticationFailed()
         {
-            if (++_failedScans >= 2)
-            {
-                _taskCompletionSource.TrySetResult(BiometricAuthOutcome.Rejected);
-                Cancel();
-            }
+            if (++_failedScans >= 2 && _taskCompletionSource.TrySetResult(BiometricAuthOutcome.Rejected))
+                CancelPrompt();
         }
 
         public override void OnAuthenticationError(int errorCode, Java.Lang.ICharSequence? errString)
         {
-            if (errorCode == AndroidX.Biometric.BiometricPrompt.ErrorCanceled || 
-                errorCode == AndroidX.Biometric.BiometricPrompt.ErrorUserCanceled ||
-                errorCode == AndroidX.Biometric.BiometricPrompt.ErrorNegativeButton)
+            var outcome = errorCode switch
             {
-                _taskCompletionSource.TrySetResult(_failedScans > 0
-                    ? BiometricAuthOutcome.Rejected : BiometricAuthOutcome.Cancelled);
-                return;
-            }
-
-            _taskCompletionSource.TrySetResult(_failedScans > 0 ||
-                errorCode == AndroidX.Biometric.BiometricPrompt.ErrorLockout ||
-                errorCode == AndroidX.Biometric.BiometricPrompt.ErrorLockoutPermanent
-                ? BiometricAuthOutcome.Rejected : BiometricAuthOutcome.Unavailable);
+                AndroidX.Biometric.BiometricPrompt.ErrorUserCanceled or
+                AndroidX.Biometric.BiometricPrompt.ErrorNegativeButton => BiometricAuthOutcome.Cancelled,
+                AndroidX.Biometric.BiometricPrompt.ErrorCanceled => BiometricAuthOutcome.Interrupted,
+                AndroidX.Biometric.BiometricPrompt.ErrorTimeout => BiometricAuthOutcome.TimedOut,
+                AndroidX.Biometric.BiometricPrompt.ErrorLockout or
+                AndroidX.Biometric.BiometricPrompt.ErrorLockoutPermanent => BiometricAuthOutcome.LockedOut,
+                _ => BiometricAuthOutcome.Unavailable
+            };
+            if (outcome != BiometricAuthOutcome.Cancelled)
+                Android.Util.Log.Warn(LogTag, $"prompt-error-{errorCode}");
+            _taskCompletionSource.TrySetResult(_failedScans > 0 ? BiometricAuthOutcome.Rejected : outcome);
         }
     }
 #elif WINDOWS

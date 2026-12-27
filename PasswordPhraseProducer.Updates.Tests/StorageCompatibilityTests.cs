@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Password_Phrase_Producer.Services.Security;
 using Password_Phrase_Producer.Services.Storage;
 using Xunit;
@@ -123,6 +124,134 @@ public sealed class StorageCompatibilityTests
     }
 
     [Fact]
+    public async Task CorruptAppPasswordMetadataDoesNotSpendAttemptsOrOverwriteData()
+    {
+        SecureStorage.Default.Clear();
+        try
+        {
+            const string password = "a sufficiently long app password";
+            const string storageKey = AppLockService.AppLockStorageKey;
+            var biometrics = new CorruptibleBiometrics();
+            var gate = new UnlockAttemptGate(new SecureUnlockAttemptStore());
+            var app = new AppLockService(biometrics, gate);
+            await app.SetupAsync(password, true);
+            var encrypted = app.EncryptWithMasterKey([1, 2, 3]);
+            app.Lock();
+            Assert.False(await app.UnlockAsync("wrong password"));
+            var before = await gate.GetStatusAsync(ProtectedAccess.App);
+            Assert.Equal(3, before.PasswordAttemptsRemaining);
+            var original = (await SecureStorage.Default.GetAsync(storageKey))!;
+            string With(string field, JsonNode? value)
+            {
+                var metadata = JsonNode.Parse(original)!;
+                metadata[field] = value;
+                return metadata.ToJsonString();
+            }
+
+            var damagedWrapper = Convert.FromBase64String(JsonNode.Parse(original)!["EncryptedMasterKey"]!.GetValue<string>());
+            damagedWrapper[12] ^= 1; // Change only the authentication tag, leaving the password verifier intact.
+            foreach (var damaged in new[]
+            {
+                "{", "null", "{}",
+                With("Salt", null), With("Salt", Convert.ToBase64String(new byte[15])),
+                With("Verifier", "not-base64"), With("Verifier", Convert.ToBase64String(new byte[31])),
+                With("Iterations", 9_999), With("Iterations", 1_000_001),
+                With("EncryptedMasterKey", Convert.ToBase64String(new byte[59])),
+                With("EncryptedMasterKey", Convert.ToBase64String(damagedWrapper))
+            })
+            {
+                await SecureStorage.Default.SetAsync(storageKey, damaged);
+                app = new AppLockService(biometrics, gate);
+                await Assert.ThrowsAsync<InvalidDataException>(() => app.UnlockAsync(password));
+                await Assert.ThrowsAsync<InvalidDataException>(() => app.VerifyPasswordAsync(password));
+                Assert.Throws<InvalidDataException>(() => AppLockService.UnwrapForAutofill(damaged, password));
+                Assert.False(app.IsUnlocked);
+                Assert.Equal(before, await gate.GetStatusAsync(ProtectedAccess.App));
+                Assert.Equal(damaged, await SecureStorage.Default.GetAsync(storageKey));
+            }
+
+            // An independently verified biometric wrapper still works.
+            Assert.Null(await app.UnlockWithBiometricsDetailedAsync());
+            Assert.Equal(new byte[] { 1, 2, 3 }, app.DecryptWithMasterKey(encrypted));
+            app.Lock();
+        }
+        finally { SecureStorage.Default.Clear(); }
+    }
+
+    [Fact]
+    public async Task BrokenBiometricWrapperRequiresEnrollmentAndLeavesPasswordUsable()
+    {
+        SecureStorage.Default.Clear();
+        try
+        {
+            const string password = "a sufficiently long app password";
+            const string storageKey = AppLockService.AppLockStorageKey;
+            var biometrics = new CorruptibleBiometrics();
+            var gate = new UnlockAttemptGate(new SecureUnlockAttemptStore());
+            var app = new AppLockService(biometrics, gate);
+            await app.SetupAsync(password, true);
+            var encrypted = app.EncryptWithMasterKey([1, 2, 3]);
+            app.Lock();
+            var before = await gate.GetStatusAsync(ProtectedAccess.App);
+            var original = (await SecureStorage.Default.GetAsync(storageKey))!;
+            foreach (var field in new[] { "BiometricEncryptedMasterKey", "MasterKeyVerifier" })
+            {
+                var metadata = JsonNode.Parse(original)!;
+                metadata[field] = "not-base64";
+                await SecureStorage.Default.SetAsync(storageKey, metadata.ToJsonString());
+                app = new AppLockService(biometrics, gate);
+                Assert.Equal(BiometricAuthOutcome.RequiresEnrollment, await app.UnlockWithBiometricsDetailedAsync());
+                Assert.Equal(0, biometrics.Prompts);
+                Assert.False(app.IsUnlocked);
+                Assert.Equal(before, await gate.GetStatusAsync(ProtectedAccess.App));
+                Assert.True(await app.UnlockAsync(password));
+                Assert.Equal(new byte[] { 1, 2, 3 }, app.DecryptWithMasterKey(encrypted));
+                app.Lock();
+            }
+        }
+        finally { SecureStorage.Default.Clear(); }
+    }
+
+    [Fact]
+    public async Task BiometricUnlockReportsEachOutcomeAndChargesOnlyRejectedScans()
+    {
+        SecureStorage.Default.Clear();
+        try
+        {
+            var biometrics = new CorruptibleBiometrics();
+            var gate = new UnlockAttemptGate(new SecureUnlockAttemptStore());
+            var app = new AppLockService(biometrics, gate);
+            await app.SetupAsync("a sufficiently long app password", true);
+            app.Lock();
+            var before = await gate.GetStatusAsync(ProtectedAccess.App);
+            foreach (var outcome in Enum.GetValues<BiometricAuthOutcome>().Where(o => o != BiometricAuthOutcome.Rejected))
+            {
+                biometrics.Failure = new BiometricAuthenticationException(outcome, "test");
+                Assert.Equal(outcome, await app.UnlockWithBiometricsDetailedAsync());
+                Assert.False(app.IsUnlocked);
+                Assert.Equal(before, await gate.GetStatusAsync(ProtectedAccess.App));
+            }
+            biometrics.Failure = new OperationCanceledException();
+            Assert.Equal(BiometricAuthOutcome.Cancelled, await app.UnlockWithBiometricsDetailedAsync());
+            biometrics.Failure = new InvalidOperationException();
+            Assert.Equal(BiometricAuthOutcome.Unavailable, await app.UnlockWithBiometricsDetailedAsync());
+            Assert.Equal(before, await gate.GetStatusAsync(ProtectedAccess.App));
+
+            biometrics.Failure = new BiometricAuthenticationException(BiometricAuthOutcome.Rejected, "test");
+            Assert.Equal(BiometricAuthOutcome.Rejected, await app.UnlockWithBiometricsDetailedAsync());
+            Assert.False(await app.UnlockWithBiometricsAsync());
+            var prompts = biometrics.Prompts;
+            Assert.Equal(BiometricAuthOutcome.LockedOut, await app.UnlockWithBiometricsDetailedAsync());
+            Assert.Equal(prompts, biometrics.Prompts);
+            var after = await gate.GetStatusAsync(ProtectedAccess.App);
+            Assert.Equal(2, after.PasswordAttemptsRemaining);
+            Assert.Equal(2, after.BiometricFailures);
+            Assert.False(app.IsUnlocked);
+        }
+        finally { SecureStorage.Default.Clear(); }
+    }
+
+    [Fact]
     public async Task BiometricUnlockRejectsCorruptKeyAndMigratesLegacyMetadata()
     {
         SecureStorage.Default.Clear();
@@ -134,7 +263,7 @@ public sealed class StorageCompatibilityTests
             appLock.Lock();
 
             biometrics.Corrupt = true;
-            Assert.False(await appLock.UnlockWithBiometricsAsync());
+            Assert.Equal(BiometricAuthOutcome.RequiresEnrollment, await appLock.UnlockWithBiometricsDetailedAsync());
             Assert.False(appLock.IsUnlocked);
 
             biometrics.Corrupt = false;
@@ -245,11 +374,15 @@ public sealed class StorageCompatibilityTests
     private sealed class CorruptibleBiometrics : IBiometricAuthenticationService
     {
         public bool Corrupt { get; set; }
+        public Exception? Failure { get; set; }
+        public int Prompts { get; private set; }
         public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task<bool> AuthenticateAsync(string reason, CancellationToken ct = default) => Task.FromResult(true);
         public Task<byte[]> EncryptAsync(byte[] data, CancellationToken ct = default) => Task.FromResult(data.ToArray());
         public Task<byte[]> DecryptAsync(byte[] data, CancellationToken ct = default)
         {
+            Prompts++;
+            if (Failure is not null) throw Failure;
             var output = data.ToArray();
             if (Corrupt) output[0] ^= 1;
             return Task.FromResult(output);

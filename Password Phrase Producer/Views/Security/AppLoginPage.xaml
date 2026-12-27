@@ -4,12 +4,15 @@
              xmlns:security="clr-namespace:Password_Phrase_Producer.Views.Security"
              x:Class="Password_Phrase_Producer.Views.Security.AppLoginPage"
              Title="Anmeldung" BackgroundColor="{StaticResource BackgroundDark1}">
-    <Grid RowDefinitions="*,Auto,*" Padding="28">
-        <VerticalStackLayout Grid.Row="1" MaximumWidthRequest="400"
-                             HorizontalOptions="Fill" Spacing="16">
+    <ScrollView>
+        <VerticalStackLayout MaximumWidthRequest="400" Margin="28"
+                             VerticalOptions="Center" HorizontalOptions="Fill" Spacing="16">
             <Label Text="App entsperren" FontSize="27" FontAttributes="Bold"
                    TextColor="{StaticResource TextPrimary}" Margin="0,0,0,18"
                    HorizontalTextAlignment="Center" />
+
+            <Label x:Name="BiometricHint" FontSize="14" IsVisible="False"
+                   TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
 
             <security:PasswordInputEntry x:Name="PasswordEntry" Placeholder="App-Passwort"
                                 IsPassword="True" ReturnType="Go"
@@ -17,6 +20,21 @@
                                 BackgroundColor="{StaticResource BackgroundInput}"
                                 TextColor="{StaticResource TextPrimary}"
                                 PlaceholderColor="{StaticResource TextMuted}" />
+
+            <Grid x:Name="RepairPanel" ColumnDefinitions="Auto,*" IsVisible="False" ColumnSpacing="8">
+                <CheckBox x:Name="RepairBiometrics" VerticalOptions="Start"
+                          SemanticProperties.Description="Biometrie nach dem Entsperren neu einrichten" />
+                <VerticalStackLayout Grid.Column="1" VerticalOptions="Center" Spacing="4">
+                    <Label Text="Biometrie nach dem Entsperren neu einrichten"
+                           FontSize="14" TextColor="{StaticResource TextPrimary}" />
+                    <Label Text="Eine bestehende biometrische Autofill-Freigabe muss danach erneut eingerichtet werden."
+                           FontSize="12" TextColor="{StaticResource TextTertiary}" />
+                </VerticalStackLayout>
+            </Grid>
+
+            <Label x:Name="ErrorLabel" FontSize="13" IsVisible="False"
+                   TextColor="{StaticResource BrandError}"
+                   HorizontalTextAlignment="Center" />
 
             <Button x:Name="UnlockButton" Text="Entsperren" Clicked="OnUnlockClicked"
                     BackgroundColor="{StaticResource BrandPrimary}" TextColor="White"
@@ -34,9 +52,6 @@
                     Clicked="OnRecoveryClicked" IsVisible="False"
                     BackgroundColor="Transparent" TextColor="{StaticResource BrandAccent}" />
 
-            <Label x:Name="ErrorLabel" FontSize="12" IsVisible="False"
-                   TextColor="{StaticResource BrandError}"
-                   HorizontalTextAlignment="Center" />
         </VerticalStackLayout>
-    </Grid>
+    </ScrollView>
 </ContentPage>

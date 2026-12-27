@@ -16,6 +16,7 @@ public partial class AppLoginPage : ContentPage
     private bool _isBusy;
     private bool _refreshing;
     private bool _isVisible;
+    private bool _autoPromptAttempted;
     private bool IsCurrent => _isVisible && Application.Current?.MainPage == this;
 
     public AppLoginPage(IAppLockService appLockService, IUnlockAttemptGate attemptGate,
@@ -34,16 +35,16 @@ public partial class AppLoginPage : ContentPage
         _isVisible = true;
         try
         {
-            await RefreshStatusAsync();
-            if (!IsCurrent) return;
-            await CheckBiometricAvailabilityAsync();
+            var status = await RefreshStatusAsync();
             if (!IsCurrent) return;
             _timer?.Stop();
             _timer = Dispatcher.CreateTimer();
             _timer.Interval = TimeSpan.FromSeconds(1);
             _timer.Tick += async (_, _) => await RefreshStatusAsync();
             _timer.Start();
-            PasswordEntry.Focus();
+            await CheckBiometricAvailabilityAsync(status?.CanUseBiometrics == true);
+            if (!IsCurrent) return;
+            if (!RepairPanel.IsVisible && PasswordEntry.IsEnabled) PasswordEntry.Focus();
         }
         catch (Exception ex)
         {
@@ -53,19 +54,22 @@ public partial class AppLoginPage : ContentPage
         }
     }
 
-    private async Task CheckBiometricAvailabilityAsync()
+    private async Task CheckBiometricAvailabilityAsync(bool autoPromptAllowed)
     {
-        if (await _appLockService.IsBiometricConfiguredAsync())
+        bool configured;
+        try { configured = await _appLockService.IsBiometricConfiguredAsync(); }
+        catch (Exception)
         {
-            BiometricButton.IsVisible = true;
-            // Auto-trigger biometric prompt
-            if (IsCurrent && (await _attemptGate.GetStatusAsync(ProtectedAccess.App)).CanUseBiometrics)
-                await UnlockWithBiometricsAsync();
+            // A failed check for the optional prompt must not disable password entry.
+            if (IsCurrent) ShowBiometricOutcome(BiometricAuthOutcome.Unavailable);
+            return;
         }
-        else
-        {
-            BiometricButton.IsVisible = false;
-        }
+        if (!IsCurrent) return;
+        BiometricButton.IsVisible = configured && !RepairPanel.IsVisible;
+        if (!configured || _autoPromptAttempted) return;
+        _autoPromptAttempted = true;
+        if (autoPromptAllowed && string.IsNullOrEmpty(PasswordEntry.Text))
+            await UnlockWithBiometricsAsync();
     }
 
     private async void OnUnlockClicked(object sender, EventArgs e)
@@ -89,20 +93,21 @@ public partial class AppLoginPage : ContentPage
             return;
         }
 
-        _isBusy = true;
+        var repair = RepairPanel.IsVisible && RepairBiometrics.IsChecked;
+        BeginUnlock("Passwort wird geprüft …");
+        PasswordEntry.Text = string.Empty;
         try
         {
             var success = await _appLockService.UnlockAsync(password);
             if (!IsCurrent) return;
             if (success && _appLockService.IsUnlocked)
             {
-                await OpenAppAsync();
+                await OpenAppAsync(repair);
             }
             else
             {
                 ErrorLabel.Text = "Passwort ungültig oder Zugang gesperrt.";
                 ErrorLabel.IsVisible = true;
-                PasswordEntry.Text = string.Empty;
             }
         }
         catch (Exception ex)
@@ -110,7 +115,7 @@ public partial class AppLoginPage : ContentPage
             ErrorLabel.Text = ex.Message;
             ErrorLabel.IsVisible = true;
         }
-        finally { _isBusy = false; await RefreshStatusAsync(); }
+        finally { await EndUnlockAsync(); }
     }
 
     private async void OnBiometricClicked(object sender, EventArgs e)
@@ -121,31 +126,84 @@ public partial class AppLoginPage : ContentPage
     private async Task UnlockWithBiometricsAsync()
     {
         if (_isBusy || !IsCurrent) return;
-        _isBusy = true;
+        BeginUnlock("Biometrie wird geprüft …");
         try
         {
-            var success = await _appLockService.UnlockWithBiometricsAsync();
+            var outcome = await _appLockService.UnlockWithBiometricsDetailedAsync();
             if (!IsCurrent) return;
-            if (success && _appLockService.IsUnlocked)
+            if (outcome is null && _appLockService.IsUnlocked)
                 await OpenAppAsync();
             else
-            {
-                ErrorLabel.Text = "Biometrische Entsperrung fehlgeschlagen oder abgebrochen.";
-                ErrorLabel.IsVisible = true;
-            }
+                ShowBiometricOutcome(outcome ?? BiometricAuthOutcome.Interrupted);
         }
         catch (Exception ex)
         {
             ErrorLabel.Text = ex.Message;
             ErrorLabel.IsVisible = true;
         }
-        finally { _isBusy = false; await RefreshStatusAsync(); }
+        finally { await EndUnlockAsync(); }
     }
 
-    private async Task OpenAppAsync()
+    private void BeginUnlock(string text)
     {
-        await _workspace.InitializeAsync();
-        if (IsCurrent && _appLockService.IsUnlocked) Application.Current!.MainPage = new AppShell();
+        _isBusy = true;
+        ErrorLabel.IsVisible = false;
+        UnlockButton.Text = text;
+        UnlockButton.IsEnabled = PasswordEntry.IsEnabled = BiometricButton.IsEnabled = RepairBiometrics.IsEnabled = false;
+    }
+
+    private async Task EndUnlockAsync()
+    {
+        _isBusy = false;
+        if (!IsCurrent) return;
+        UnlockButton.Text = "Entsperren";
+        RepairBiometrics.IsEnabled = true;
+        await RefreshStatusAsync();
+    }
+
+    private void ShowBiometricOutcome(BiometricAuthOutcome outcome)
+    {
+        var repair = outcome == BiometricAuthOutcome.RequiresEnrollment;
+        RepairPanel.IsVisible = repair;
+        if (repair) BiometricButton.IsVisible = false;
+        BiometricHint.Text = outcome switch
+        {
+            BiometricAuthOutcome.RequiresEnrollment => "Die gespeicherte Biometrie-Freigabe ist ungültig. Entsperre die App mit deinem App-Passwort.",
+            BiometricAuthOutcome.Rejected => "Biometrie nicht erkannt. Du kannst dein App-Passwort verwenden.",
+            BiometricAuthOutcome.Cancelled => "Biometrie abgebrochen. Du kannst dein App-Passwort verwenden.",
+            BiometricAuthOutcome.LockedOut => "Das Gerät hat die Biometrie gesperrt. Verwende dein App-Passwort.",
+            BiometricAuthOutcome.TimedOut => "Zeit für die Biometrie abgelaufen. Versuche es erneut oder verwende dein App-Passwort.",
+            BiometricAuthOutcome.Interrupted => "Die Biometrie wurde unterbrochen. Versuche es erneut oder verwende dein App-Passwort.",
+            _ => "Biometrie derzeit nicht verfügbar. Verwende dein App-Passwort oder versuche es später erneut."
+        };
+        BiometricHint.IsVisible = true;
+    }
+
+    private async Task OpenAppAsync(bool repairBiometrics = false)
+    {
+        var repairFailed = false;
+        if (repairBiometrics)
+        {
+            UnlockButton.Text = "Biometrie wird eingerichtet …";
+            try { await _appLockService.EnableBiometricsAsync(true); }
+            catch (Exception) { repairFailed = true; }
+            if (!IsCurrent || !_appLockService.IsUnlocked) return;
+        }
+
+        try
+        {
+            await _workspace.InitializeAsync();
+            if (!IsCurrent || !_appLockService.IsUnlocked) return;
+            Application.Current!.MainPage = new AppShell();
+        }
+        catch
+        {
+            _appLockService.Lock();
+            throw;
+        }
+        if (repairFailed && Application.Current?.MainPage is AppShell shell)
+            await shell.DisplayAlert("Biometrie nicht eingerichtet",
+                "Du hast die App mit deinem Passwort entsperrt. Die erneute Einrichtung der Biometrie wurde nicht abgeschlossen.", "OK");
     }
 
     private async void OnRecoveryClicked(object sender, EventArgs e)
@@ -161,9 +219,9 @@ public partial class AppLoginPage : ContentPage
         catch (Exception ex) { ErrorLabel.Text = ex.Message; ErrorLabel.IsVisible = true; }
     }
 
-    private async Task RefreshStatusAsync()
+    private async Task<UnlockAttemptStatus?> RefreshStatusAsync()
     {
-        if (_refreshing || !IsCurrent) return;
+        if (_refreshing || _isBusy || !IsCurrent) return null;
         _refreshing = true;
         try
         {
@@ -176,11 +234,13 @@ public partial class AppLoginPage : ContentPage
             AttemptStatusLabel.Text = locked
                 ? $"Gesperrt für {FormatRemaining(status.LockedUntil!.Value)}"
                 : $"Noch {status.PasswordAttemptsRemaining} Passwort{(status.PasswordAttemptsRemaining == 1 ? "versuch" : "versuche")}";
+            return status;
         }
         catch (Exception ex)
         {
             UnlockButton.IsEnabled = PasswordEntry.IsEnabled = BiometricButton.IsEnabled = false;
             AttemptStatusLabel.Text = ex.Message;
+            return null;
         }
         finally { _refreshing = false; }
     }
@@ -198,5 +258,6 @@ public partial class AppLoginPage : ContentPage
         base.OnDisappearing();
         _timer?.Stop();
         PasswordEntry.Text = string.Empty;
+        RepairBiometrics.IsChecked = false;
     }
 }

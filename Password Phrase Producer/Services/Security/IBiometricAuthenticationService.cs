@@ -3,7 +3,16 @@ using System.Threading.Tasks;
 
 namespace Password_Phrase_Producer.Services.Security;
 
-public enum BiometricAuthOutcome { Rejected, Cancelled, Unavailable }
+public enum BiometricAuthOutcome
+{
+    Rejected,
+    Cancelled,
+    Unavailable,
+    RequiresEnrollment,
+    LockedOut,
+    TimedOut,
+    Interrupted
+}
 
 public sealed class BiometricAuthenticationException : UnauthorizedAccessException
 {
