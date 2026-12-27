@@ -17,8 +17,9 @@ namespace Password_Phrase_Producer
         private readonly IServiceProvider _serviceProvider;
         private readonly IAppLockService _appLockService;
         private bool _storageChecked;
-        private bool _sleeping;
+        private bool _sleeping = true;
         private long _navigationGeneration;
+        private Window? _mainWindow;
         internal FileResult? PendingBackupImport { get; set; }
 
         public App(IServiceProvider serviceProvider, IAppLockService appLockService, IUnlockAttemptGate attemptGate,
@@ -39,24 +40,37 @@ namespace Password_Phrase_Producer
                 MainThread.BeginInvokeOnMainThread(() =>
                 {
                     PendingBackupImport = null;
-                    if (!_sleeping && !_appLockService.IsUnlocked && MainPage is not AppLoginPage)
-                        MainPage = _serviceProvider.GetRequiredService<AppLoginPage>();
+                    if (!_sleeping && !_appLockService.IsUnlocked && _mainWindow is { } window &&
+                        window.Page is not AppLoginPage)
+                        window.Page = _serviceProvider.GetRequiredService<AppLoginPage>();
                 });
             };
 
-            // Initial splash/loading state
-            MainPage = CreateSplashPage();
         }
 
-        protected override async void OnStart()
+#if !ANDROID
+        protected override void OnStart()
         {
             base.OnStart();
-            await InitializeNavigationAsync();
-            if (!_sleeping) _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
+            EnterForeground();
         }
 
         protected override void OnSleep()
         {
+            EnterBackground();
+            base.OnSleep();
+        }
+
+        protected override void OnResume()
+        {
+            base.OnResume();
+            EnterForeground();
+        }
+#endif
+
+        internal void EnterBackground()
+        {
+            if (_sleeping) return;
             // Remove secrets and sensitive pages before the OS can retain an app preview.
             _sleeping = true;
             PendingBackupImport = null;
@@ -66,19 +80,21 @@ namespace Password_Phrase_Producer
             _serviceProvider.GetRequiredService<DataVaultService>().Lock();
             _serviceProvider.GetRequiredService<TotpEncryptionService>().Lock();
             VaultNavigationCoordinator.ClearAllPending();
-            MainPage = CreateSplashPage();
-            base.OnSleep();
+            if (_mainWindow is { } window) window.Page = CreateSplashPage();
             _serviceProvider.GetRequiredService<UpdateLifecycle>().Stop();
         }
 
-        protected override async void OnResume()
+        internal async void EnterForeground()
         {
-            base.OnResume();
+            // Android can resume after a permission dialog without ever
+            // stopping. Do not start a second login or biometric prompt.
+            if (!_sleeping || _mainWindow is null) return;
             _sleeping = false;
             _ = Services.SensitiveClipboard.ClearExpiredAsync();
-            _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
-
-            await InitializeNavigationAsync();
+            var generation = ++_navigationGeneration;
+            await InitializeNavigationAsync(_mainWindow, generation);
+            if (!_sleeping && generation == _navigationGeneration)
+                _serviceProvider.GetRequiredService<UpdateLifecycle>().Start();
         }
 
 
@@ -115,9 +131,8 @@ namespace Password_Phrase_Producer
             }
         }
 
-        private async Task InitializeNavigationAsync()
+        private async Task InitializeNavigationAsync(Window window, long generation)
         {
-             var generation = ++_navigationGeneration;
              try
              {
 #if ANDROID
@@ -137,22 +152,22 @@ namespace Password_Phrase_Producer
                  }
                  var isConfigured = await _appLockService.IsConfiguredAsync();
 
-                 MainThread.BeginInvokeOnMainThread(() =>
+                 await MainThread.InvokeOnMainThreadAsync(() =>
                  {
-                     if (_sleeping || generation != _navigationGeneration) return;
+                     if (_sleeping || generation != _navigationGeneration || window != _mainWindow) return;
                      if (isConfigured)
                      {
-                         // Only navigate to login if NOT unlocked and NOT already on login page
-                         if (!_appLockService.IsUnlocked && MainPage is not AppLoginPage)
-                         {
-                             MainPage = _serviceProvider.GetRequiredService<AppLoginPage>();
-                         }
+                         // A foreground transition always starts a locked session.
+                         // Never leave the loading page waiting for a stale unlock.
+                         if (_appLockService.IsUnlocked) _appLockService.Lock();
+                         if (window.Page is not AppLoginPage)
+                             window.Page = _serviceProvider.GetRequiredService<AppLoginPage>();
                      }
                      else
                      {
-                         if (MainPage is not SetupAppPasswordPage)
+                         if (window.Page is not SetupAppPasswordPage)
                          {
-                             MainPage = _serviceProvider.GetRequiredService<SetupAppPasswordPage>();
+                             window.Page = _serviceProvider.GetRequiredService<SetupAppPasswordPage>();
                          }
                      }
                  });
@@ -162,8 +177,8 @@ namespace Password_Phrase_Producer
                  System.Diagnostics.Debug.WriteLine($"Startup data check: {ex.GetType().Name}");
                  await MainThread.InvokeOnMainThreadAsync(() =>
                  {
-                     if (_sleeping || generation != _navigationGeneration) return;
-                     MainPage = new ContentPage
+                     if (_sleeping || generation != _navigationGeneration || window != _mainWindow) return;
+                     window.Page = new ContentPage
                      {
                          Title = "Wiederherstellung erforderlich",
                          Content = new VerticalStackLayout
@@ -198,7 +213,12 @@ namespace Password_Phrase_Producer
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            var window = base.CreateWindow(activationState);
+            // A replacement Activity can be created before the old one has
+            // detached. A native window cannot be shared between them.
+            if (_mainWindow is not null) EnterBackground();
+            var window = new Window(CreateSplashPage());
+            _mainWindow = window;
+            window.Destroying += OnWindowDestroying;
 
             #if WINDOWS
                   window.Width = 440;
@@ -206,6 +226,15 @@ namespace Password_Phrase_Producer
             #endif
 
             return window;
+        }
+
+        private void OnWindowDestroying(object? sender, EventArgs e)
+        {
+            if (sender is not Window window) return;
+            window.Destroying -= OnWindowDestroying;
+            if (window != _mainWindow) return;
+            EnterBackground();
+            _mainWindow = null;
         }
     }
 }

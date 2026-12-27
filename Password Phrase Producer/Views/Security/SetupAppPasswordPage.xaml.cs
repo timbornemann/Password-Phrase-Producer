@@ -22,7 +22,8 @@ public partial class SetupAppPasswordPage : ContentPage
 
     private async void OnSetupClicked(object sender, EventArgs e)
     {
-        if (_isBusy || Application.Current?.MainPage != this) return;
+        var window = Window;
+        if (_isBusy || window?.Page != this) return;
         var password = PasswordEntry.Text;
         var confirm = ConfirmPasswordEntry.Text;
 
@@ -46,17 +47,17 @@ public partial class SetupAppPasswordPage : ContentPage
         {
             await _appLockService.SetupAsync(password, enableBiometrics);
             await _workspace.InitializeAsync();
-            if (Application.Current?.MainPage != this || !_appLockService.IsUnlocked) return;
+            if (window.Page != this || !_appLockService.IsUnlocked) return;
             var shell = new AppShell();
-            Application.Current.MainPage = shell;
+            window.Page = shell;
             if (enableBiometrics && !await _appLockService.IsBiometricConfiguredAsync()
-                && Application.Current?.MainPage == shell)
+                && window.Page == shell)
                 await shell.DisplayAlert("Biometrie nicht verfügbar",
                     "Das App-Passwort ist eingerichtet. Biometrisches Entsperren konnte nicht aktiviert werden und kann später in den Einstellungen erneut versucht werden.", "OK");
         }
         catch (Exception ex)
         {
-            if (Application.Current?.MainPage == this)
+            if (window.Page == this)
                 ShowError($"Fehler beim Einrichten: {ex.Message}");
         }
         finally { _isBusy = false; Content.IsEnabled = true; }

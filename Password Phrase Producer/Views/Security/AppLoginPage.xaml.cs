@@ -17,7 +17,7 @@ public partial class AppLoginPage : ContentPage
     private bool _refreshing;
     private bool _isVisible;
     private bool _autoPromptAttempted;
-    private bool IsCurrent => _isVisible && Application.Current?.MainPage == this;
+    private bool IsCurrent => _isVisible && Window?.Page == this;
 
     public AppLoginPage(IAppLockService appLockService, IUnlockAttemptGate attemptGate,
         IRecoveryQuestionsService recoveryQuestions, SyncWorkspace workspace)
@@ -172,6 +172,8 @@ public partial class AppLoginPage : ContentPage
 
     private async Task OpenAppAsync(bool repairBiometrics = false)
     {
+        var window = Window;
+        if (window?.Page != this) return;
         var repairFailed = false;
         if (repairBiometrics)
         {
@@ -185,14 +187,14 @@ public partial class AppLoginPage : ContentPage
         {
             await _workspace.InitializeAsync();
             if (!IsCurrent || !_appLockService.IsUnlocked) return;
-            Application.Current!.MainPage = new AppShell();
+            window.Page = new AppShell();
         }
         catch
         {
             _appLockService.Lock();
             throw;
         }
-        if (repairFailed && Application.Current?.MainPage is AppShell shell)
+        if (repairFailed && window.Page is AppShell shell)
             await shell.DisplayAlert("Biometrie nicht eingerichtet",
                 "Du hast die App mit deinem Passwort entsperrt. Die erneute Einrichtung der Biometrie wurde nicht abgeschlossen.", "OK");
     }

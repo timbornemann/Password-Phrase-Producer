@@ -28,6 +28,7 @@ namespace Password_Phrase_Producer
         {
             if (ReferenceEquals(Current, this))
             {
+                (Microsoft.Maui.Controls.Application.Current as App)?.EnterBackground();
                 Current = null;
             }
 
@@ -38,6 +39,26 @@ namespace Password_Phrase_Producer
         {
             base.OnResume();
             Platforms.Android.Services.AndroidUpdateInstaller.OnActivityResumed();
+            // A new activity in an existing process receives OnResume even
+            // when MAUI sends neither Application.OnStart nor OnResume.
+            if (ReferenceEquals(Current, this))
+                (Microsoft.Maui.Controls.Application.Current as App)?.EnterForeground();
+        }
+
+        protected override void OnUserLeaveHint()
+        {
+            // HOME followed by an immediate return can skip OnStop entirely.
+            // A permission sheet or biometric prompt alone must not end a session.
+            if (ReferenceEquals(Current, this))
+                (Microsoft.Maui.Controls.Application.Current as App)?.EnterBackground();
+            base.OnUserLeaveHint();
+        }
+
+        protected override void OnStop()
+        {
+            if (ReferenceEquals(Current, this))
+                (Microsoft.Maui.Controls.Application.Current as App)?.EnterBackground();
+            base.OnStop();
         }
 
         protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
